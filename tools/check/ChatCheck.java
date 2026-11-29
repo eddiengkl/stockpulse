@@ -225,7 +225,7 @@ public final class ChatCheck {
      * borrow the briefing's rule summary as if it were an answer.
      */
     private static void checkNoKey(Wire wiring) throws Exception {
-        Response response = post("/api/ai/chat", "question=What+should+I+reorder%3F");
+        Response response = withoutKey(wiring, "question=What+should+I+reorder%3F");
         check("POST /api/ai/chat answers 200 with no key", response.status == 200);
         check("the envelope uses the agreed ok/data shape",
                 response.body.startsWith("{\"ok\":true,\"data\":{"));
@@ -265,7 +265,7 @@ public final class ChatCheck {
 
         // A malformed question is a client error even when no key is configured: the
         // contract is checked before the key, so the message is about the request.
-        Response blank = post("/api/ai/chat", "turnCount=0");
+        Response blank = withoutKey(wiring, "turnCount=0");
         check("a missing question is a 400", blank.status == 400);
         check("the 400 names the question field", blank.body.contains("field=question"));
         check("a malformed request is refused before any key question",
@@ -371,6 +371,56 @@ public final class ChatCheck {
         Response c = chatWith(wiring, offline, "question=Hi");
         check("a transport failure is reported as Unreachable",
                 c.body.contains("\"reason\":\"Unreachable\""));
+        check("a transport failure keeps the connection guidance",
+                c.body.contains("internet connection"));
+        check("a transport failure is not reported as a capacity problem",
+                !c.body.contains("\"reason\":\"ServiceUnavailable\""));
+
+        // 503 is the service answering, not the network failing. The two must not share a
+        // message: one needs "try again later", the other needs "check the connection".
+        FakeModel busy = new FakeModel(null, new ai.ServiceHttpException(503, "UNAVAILABLE", null,
+                "the AI service answered 503: This model is currently experiencing high demand"));
+        Response busyResponse = chatWith(wiring, busy, "question=Hi");
+        check("a 503 is reported as ServiceUnavailable",
+                busyResponse.body.contains("\"reason\":\"ServiceUnavailable\""));
+        check("a 503 says Gemini is temporarily unavailable",
+                busyResponse.body.contains("temporarily unavailable"));
+        check("a 503 does not tell the user to check the internet connection",
+                !busyResponse.body.contains("internet connection"));
+        check("a 503 claims nothing about the key being fine",
+                !busyResponse.body.contains("key is fine"));
+        check("a 503 claims nothing about billing", !busyResponse.body.contains("billing"));
+        check("a 503 produces no reply text", busyResponse.body.contains("\"reply\":null"));
+        check("a 503 means context is not claimed",
+                busyResponse.body.contains("\"contextProvided\":false"));
+        check("a 503 is not labelled RULES",
+                !busyResponse.body.contains("\"source\":\"RULES\""));
+
+        // The provider status alone is enough, even on a different HTTP status code.
+        FakeModel busyAlias = new FakeModel(null,
+                new ai.ServiceHttpException(500, "UNAVAILABLE", null,
+                        "the AI service answered 500: service unavailable"));
+        Response h = chatWith(wiring, busyAlias, "question=Hi");
+        check("a provider status of UNAVAILABLE also means ServiceUnavailable",
+                h.body.contains("\"reason\":\"ServiceUnavailable\""));
+
+        // A named credential problem outranks the 503, so a real key failure is never
+        // reported as mere capacity.
+        FakeModel busyButRejected = new FakeModel(null,
+                new ai.ServiceHttpException(503, "UNAVAILABLE", "API_KEY_INVALID",
+                        "the AI service answered 503: key not valid"));
+        Response i = chatWith(wiring, busyButRejected, "question=Hi");
+        check("a 503 carrying a credential reason is still KeyRejected",
+                i.body.contains("\"reason\":\"KeyRejected\""));
+
+        // Any other 5xx keeps the old behaviour and the connection guidance.
+        FakeModel gateway = new FakeModel(null, new ai.ServiceHttpException(502, null, null,
+                "the AI service answered 502: bad gateway"));
+        Response j = chatWith(wiring, gateway, "question=Hi");
+        check("a plain 502 is still Unreachable",
+                j.body.contains("\"reason\":\"Unreachable\""));
+        check("a plain 502 keeps the connection guidance",
+                j.body.contains("internet connection"));
 
         FakeModel broken = new FakeModel("this is not json", null);
         Response d = chatWith(wiring, broken, "question=Hi");
@@ -414,7 +464,7 @@ public final class ChatCheck {
      * rule-based summary labelled RULES, and with a model it still returns AI text.
      */
     private static void checkBriefingUnchanged(Wire wiring) throws Exception {
-        Response noKey = get("/api/advisor/briefing");
+        Response noKey = briefingWithoutKey(wiring);
         check("the briefing still answers 200 with no key", noKey.status == 200);
         check("the briefing still says RULES with no key",
                 noKey.body.contains("\"source\":\"RULES\""));
@@ -478,9 +528,41 @@ public final class ChatCheck {
         return withServer(routes, () -> get("/api/advisor/briefing"));
     }
 
+    /** One chat request against a server that has no key configured. */
+    private static Response withoutKey(Wire wiring, String body) throws Exception {
+        Routes routes = routesWithoutKey(wiring, null);
+        return withServer(routes, () -> post("/api/ai/chat", body));
+    }
+
+    /** The briefing on a server that has no key configured. */
+    private static Response briefingWithoutKey(Wire wiring) throws Exception {
+        Routes routes = routesWithoutKey(wiring, null);
+        return withServer(routes, () -> get("/api/advisor/briefing"));
+    }
+
     /** A route table with the advisor and chat both pointed at the same fake model. */
     private static Routes routesWith(Wire wiring, LanguageModel model) {
         AdvisorConfig config = AdvisorConfig.load(null, "fake-key-for-checks");
+        return routesFor(wiring, config, model);
+    }
+
+    /**
+     * A route table with no key and no model at all, which is the state a developer sees
+     * before they configure one.
+     *
+     * <p>The configuration is built from null arguments rather than read from disk on
+     * purpose. {@code Wire.build} calls {@link AdvisorConfig#load()}, which reads
+     * {@code ai.properties} from the working directory, so running this program from a
+     * checkout that has a real key configured would otherwise send a live Gemini request
+     * from a check that is documented as mocked. Passing no file and no environment value
+     * makes the no-key path deterministic whether or not a key exists on the machine.</p>
+     */
+    private static Routes routesWithoutKey(Wire wiring, LanguageModel model) {
+        AdvisorConfig config = AdvisorConfig.load(null, null);
+        return routesFor(wiring, config, model);
+    }
+
+    private static Routes routesFor(Wire wiring, AdvisorConfig config, LanguageModel model) {
         return new Routes(wiring.read, wiring.inventory, wiring.seasons, wiring.settings,
                 wiring.guard,
                 () -> new Snapshot(wiring.items, wiring.batches, wiring.sales, wiring.waste,

@@ -128,6 +128,26 @@ public final class ServiceHttpException extends IOException {
     }
 
     /**
+     * True when the service answered that it is temporarily unable to serve the request.
+     *
+     * <p>Judged from the structured fields, not from the sentence beside them: the service
+     * was reached and replied, so this is never a network problem, and the status says
+     * {@code 503} or the provider status says {@code UNAVAILABLE}. A 503 whose body carries
+     * a different structured status still counts, because the HTTP status alone already
+     * establishes that the server was reachable and declined.</p>
+     *
+     * <p>This says only that the service is unavailable right now. It must not be read as
+     * evidence about the key, the billing account or the connection - those were not what
+     * the service reported.</p>
+     */
+    public boolean isServiceUnavailable() {
+        if (isCredentialProblem() || isModelProblem()) {
+            return false;
+        }
+        return statusCode == 503 || "UNAVAILABLE".equals(status);
+    }
+
+    /**
      * True when nothing in the response says whether the key or the model was at fault.
      *
      * <p>The caller uses this to pick the generic reason, so a 400 that is really about a

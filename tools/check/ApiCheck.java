@@ -1987,7 +1987,14 @@ public final class ApiCheck {
      */
     private static void checkAdvisorOverHttp() throws Exception {
         // ---- the real server, which has no key ----
-        Response noKey = get("/api/advisor/briefing");
+        //
+        // The "no key" state is built explicitly rather than inherited from the main
+        // server. Wire.build calls AdvisorConfig.load(), which reads ai.properties from the
+        // working directory, so on a developer's machine that has a real key configured this
+        // request would reach Google instead of taking the no-key branch - which is exactly
+        // the branch these assertions are about. The guarded routes below have no key and no
+        // network client, so the outcome does not depend on whether a key file exists.
+        Response noKey = briefingWithoutKey();
         check("GET /api/advisor/briefing answers 200 even with no key", noKey.status == 200);
         check("the briefing envelope uses the agreed ok/data shape",
                 noKey.body.startsWith("{\"ok\":true,\"data\":{"));
@@ -2105,6 +2112,47 @@ public final class ApiCheck {
             if (server != null) {
                 server.stop();
             }
+        }
+    }
+
+    /**
+     * A route table whose AI services have no key and no HTTP client at all.
+     *
+     * <p>Built from {@code AdvisorConfig.load(null, null)} rather than from
+     * {@link ai.AdvisorConfig#load()}, so it cannot read {@code ai.properties} from the
+     * working directory and cannot pick up a real key. The model is null as well, so the
+     * advisor has nothing to call even if it had a key: the "no key" answer is decided by
+     * the configuration before the model is ever consulted.</p>
+     */
+    private static server.Routes routesWithoutKey(Wire wiring) {
+        ai.AdvisorConfig config = ai.AdvisorConfig.load(null, null);
+        return new server.Routes(wiring.read, wiring.inventory, wiring.seasons, wiring.settings,
+                wiring.guard,
+                () -> new Snapshot(wiring.items, wiring.batches, wiring.sales, wiring.waste,
+                        wiring.seasons, wiring.activity, wiring.settings),
+                new ai.AdvisorService(wiring.read, config, null),
+                new ai.ChatService(wiring.read, config, null));
+    }
+
+    /**
+     * GET /api/advisor/briefing on a server that provably has no key, so no AI request can
+     * be made however the machine is configured.
+     */
+    private static Response briefingWithoutKey() throws Exception {
+        Path dataDir = Path.of("out", "api-check").resolve("data-no-key");
+        Wire wiring = Wire.build(dataDir);
+        String previous = base;
+        WebServer server = null;
+        try {
+            server = WebServer.start(0, new ApiHandler(routesWithoutKey(wiring)));
+            base = server.baseUrl();
+            return get("/api/advisor/briefing");
+        } finally {
+            base = previous;
+            if (server != null) {
+                server.stop();
+            }
+            deleteTree(dataDir);
         }
     }
 

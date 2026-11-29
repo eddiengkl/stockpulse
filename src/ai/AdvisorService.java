@@ -350,6 +350,12 @@ public final class AdvisorService {
      *   <li>a credential reason, or {@code 401}/{@code 403} - the key was refused;</li>
      *   <li>clear model evidence - {@link ServiceHttpException#isModelProblem()}, which
      *       requires the response to name a model;</li>
+     *   <li>a capacity response - {@link ServiceHttpException#isServiceUnavailable()},
+     *       meaning {@code 503} or a provider status of {@code UNAVAILABLE}. The service
+     *       was reached and replied, so this is not a network problem and must not be
+     *       reported as one;</li>
+     *   <li>any other server error ({@code 5xx}) - {@code Unreachable}, where the
+     *       connection guidance applies;</li>
      *   <li>anything else, including a bare {@code 400} - {@code RequestRejected}, because
      *       the service refused the request without saying which part was wrong.</li>
      * </ol>
@@ -377,6 +383,9 @@ public final class AdvisorService {
             }
             if (http.isModelProblem()) {
                 return modelUnavailable(message, e);
+            }
+            if (http.isServiceUnavailable()) {
+                return serviceUnavailable(message, e);
             }
             if (status >= 500) {
                 return unreachable(message, e);
@@ -455,6 +464,23 @@ public final class AdvisorService {
                 "The AI service is rate-limiting this key (" + message + ").",
                 "Wait a minute and try again; the dashboard's own summary is shown"
                         + " instead.", e);
+    }
+
+    /**
+     * The service answered that it is temporarily unable to serve the request.
+     *
+     * <p>Kept apart from {@link #unreachable} because the two need opposite advice. The
+     * connection worked - the service replied - so telling the user to check their internet
+     * would send them to fix something that is not broken. The message says only what the
+     * response establishes: the service is unavailable for now. It deliberately does not
+     * say the key, the billing account or the network are fine, because a capacity response
+     * says nothing about any of them, and asserting it would discourage a user from checking
+     * a setting that might still be wrong.</p>
+     */
+    private static AdvisorUnavailableException serviceUnavailable(String message, IOException e) {
+        return new AdvisorUnavailableException(AdvisorUnavailableException.SERVICE_UNAVAILABLE,
+                "Gemini is temporarily unavailable (" + message + ").",
+                "Try again in a few minutes. The dashboard's own summary is shown instead.", e);
     }
 
     private static AdvisorUnavailableException unreachable(String message, IOException e) {

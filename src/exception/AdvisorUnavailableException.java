@@ -48,6 +48,21 @@ public class AdvisorUnavailableException extends Exception {
      * change one specific setting.</p>
      */
     public static final String REQUEST_REJECTED = "RequestRejected";
+    /**
+     * The AI service is up but temporarily unable to serve this request.
+     *
+     * <p>Distinct from {@link #UNREACHABLE} on purpose. {@code Unreachable} covers a
+     * connection that never got an answer - a timeout, a dead route, a proxy - where the
+     * useful advice is about the network. This reason covers the opposite case: the service
+     * answered, and what it said was that it is at capacity. Sending someone to check their
+     * internet connection when Google has already replied is the wrong instruction.</p>
+     *
+     * <p>It deliberately claims nothing about the key, the billing account or the network.
+     * A capacity response only establishes that the service declined to answer for now; it
+     * says nothing about whether those are configured correctly, so the message must not
+     * assert that they are.</p>
+     */
+    public static final String SERVICE_UNAVAILABLE = "ServiceUnavailable";
     /** The AI service could not be reached, or answered with a server error. */
     public static final String UNREACHABLE = "Unreachable";
     /** The AI service answered, but not with the JSON this program expects. */
