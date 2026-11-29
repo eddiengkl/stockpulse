@@ -61,6 +61,9 @@ public final class Wire {
     public final ai.AdvisorService advisor;
     public final ai.AdvisorConfig advisorConfig;
 
+    /** Gemini chat. Shares the configuration, so it reports the same key source. */
+    public final ai.ChatService chat;
+
     /** True when the sample data had to be created because no data files existed. */
     public final boolean seeded;
 
@@ -100,9 +103,14 @@ public final class Wire {
         this.advisor = new AdvisorService(read, advisorConfig,
                 advisorConfig.newClient());
 
+        // Chat shares the same config and therefore the same key source. It gets its own
+        // client instance rather than the advisor's, so the two features cannot affect each
+        // other's connection state, and so a chat call can never be mistaken for a briefing.
+        this.chat = new ai.ChatService(read, advisorConfig, advisorConfig.newClient());
+
         this.routes = new Routes(read, inventory, seasons, settings, guard,
                 () -> new Snapshot(items, batches, sales, waste, seasons, activity, settings),
-                advisor);
+                advisor, chat);
     }
 
     /**

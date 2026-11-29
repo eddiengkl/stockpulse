@@ -222,6 +222,17 @@
     return this.get('/api/advisor/briefing');
   };
 
+  /**
+   * One question for Gemini chat, with the prior turns as form fields.
+   *
+   * `fields` is passed through unchanged: `question`, `turnCount` and the
+   * numbered `turnNRole`/`turnNText` pairs that src/ai/ChatService.java reads.
+   * It always answers 200; `chatAvailable` says whether a reply exists.
+   */
+  Api.prototype.chat = function (fields) {
+    return this.post('/api/ai/chat', fields);
+  };
+
   Api.prototype.sale = function (itemId, fields) {
     return this.post('/api/items/' + encodeURIComponent(itemId) + '/sale', fields);
   };

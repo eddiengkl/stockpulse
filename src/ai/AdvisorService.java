@@ -358,8 +358,13 @@ public final class AdvisorService {
      * asserted two things a bare 400 never says: that the key was accepted, and that the
      * model was the problem. A malformed request would have been reported as a retired
      * model, sending the user to change a setting that was fine.</p>
+     *
+     * <p>Package-private rather than private so {@link ChatService} can reuse it. Chat and
+     * the briefing make the same call to the same service, so a failure there means the same
+     * thing; a second copy of this classification would be the kind of duplicate that
+     * drifts. Nothing about the briefing's behaviour depends on this visibility.</p>
      */
-    private static AdvisorUnavailableException fromTransport(IOException e) {
+    static AdvisorUnavailableException fromTransport(IOException e) {
         String message = e.getMessage() == null ? "" : e.getMessage();
 
         if (e instanceof ServiceHttpException http) {

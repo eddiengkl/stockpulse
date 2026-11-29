@@ -1838,7 +1838,168 @@ select.input-clean {
 }
 
 /* --------------------------------------------------------------------------
-   14. Responsive
+   14. Ask Gemini panel
+   -------------------------------------------------------------------------- */
+
+/* The button sits beside the source chip, so the panel's opener is where the
+   briefing's provenance is already stated. */
+.advisor-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+/* Shorter than the standard quiet button: it shares a row with a 22px chip. */
+.ask-gemini-btn {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+/* Shares the item drawer's shell - same fixed right panel, same scrim - so
+   the two feel like one mechanism rather than two. */
+.chat-panel {
+  width: min(460px, 100vw);
+}
+
+.chat-storage-note {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.chat-body {
+  gap: 14px;
+}
+
+/* Java's message when a question could not be answered: no key, a refusal, a
+   transport failure. It is never a reply bubble, and it never invents text. */
+.chat-notice {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--warning-bg);
+  border: 1px solid rgba(217, 119, 6, 0.22);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.chat-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  /* A long conversation scrolls here rather than growing the panel past the
+     viewport, which keeps the input reachable. */
+  overflow-y: auto;
+  max-height: 44vh;
+  min-height: 96px;
+}
+
+.chat-bubble {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--divider);
+  background: var(--glass-bg-subtle);
+}
+
+/* The person's question reads as quoted input; the model's answer reads as
+   the response. Colour alone is not the distinction - each bubble is labelled
+   "You" or "Gemini" in text. The user bubble is distinguished by a brand
+   border rather than a tinted background, so the same readable text colour
+   can be used for both roles. */
+.chat-bubble.is-user {
+  background: var(--glass-bg-subtle);
+  border-left: 3px solid var(--brand);
+  padding-left: 10px;
+}
+
+.chat-bubble-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.chat-bubble-text {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  /* Model text is escaped before it arrives; this only keeps long words from
+     overflowing the bubble. */
+  overflow-wrap: anywhere;
+}
+
+.chat-bubble-text p {
+  margin: 0 0 8px;
+}
+
+.chat-bubble-text p:last-child {
+  margin-bottom: 0;
+}
+
+/* The three context facts, worded as what was sent rather than what the model
+   used. Muted, because it describes the request, not the answer. */
+.chat-context {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
+}
+
+.chat-form {
+  padding: 14px 22px 20px;
+  border-top: 1px solid var(--divider);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: none;
+}
+
+.chat-input {
+  height: auto;
+  min-height: 68px;
+  padding: 10px 12px;
+  line-height: 1.5;
+  font-family: inherit;
+  resize: vertical;
+}
+
+.chat-form-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 16px;
+}
+
+.chat-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.chat-counter {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-counter.is-over {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.chat-send {
+  margin-top: 4px;
+}
+
+/* --------------------------------------------------------------------------
+   15. Responsive
    -------------------------------------------------------------------------- */
 @media (max-width: 1120px) {
   .dashboard-bento-top {

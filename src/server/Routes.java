@@ -46,6 +46,7 @@ public final class Routes {
     private final WriteGuard guard;
     private final SnapshotFactory snapshots;
     private final ai.AdvisorService advisor;
+    private final ai.ChatService chat;
 
     /** Takes a snapshot of everything a change can touch. */
     @FunctionalInterface
@@ -57,10 +58,11 @@ public final class Routes {
      * @param guard     refuses writes once a save has failed
      * @param snapshots so a failed save can be rolled back to the last saved state
      * @param advisor   the AI briefing; read-only, and it decides no business rule
+     * @param chat      the AI chat; read-only as well, and it writes nothing to the data files
      */
     public Routes(ReadService read, InventoryService inventory, SeasonStore seasons,
                   Settings settings, WriteGuard guard, SnapshotFactory snapshots,
-                  ai.AdvisorService advisor) {
+                  ai.AdvisorService advisor, ai.ChatService chat) {
         this.read = read;
         this.inventory = inventory;
         this.seasons = seasons;
@@ -68,6 +70,7 @@ public final class Routes {
         this.guard = guard;
         this.snapshots = snapshots;
         this.advisor = advisor;
+        this.chat = chat;
         this.routes = build();
     }
 
@@ -137,6 +140,13 @@ public final class Routes {
                 // Read-only, so no role and no snapshot: the advisor never changes data.
                 new Route("GET", "/api/advisor/briefing",
                         request -> Payloads.briefing(advisor, read)),
+                // Chat is a POST because the question is part of the request, but it is as
+                // read-only as the briefing: it reads figures and writes nothing, so no role
+                // and no snapshot. The question is parsed here rather than in the payload so
+                // a malformed one fails with a 400 naming the field before any AI call.
+                new Route("POST", "/api/ai/chat",
+                        request -> Payloads.chat(chat,
+                                ai.ChatService.parseQuestion(request.body()))),
 
                 new Route("POST", "/api/items/{id}/sale", this::recordSale),
                 new Route("POST", "/api/items/{id}/undo-sale", this::undoSale),

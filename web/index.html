@@ -340,7 +340,12 @@
                 <div class="card-subtitle">A written summary of the figures below — it adds no numbers of its own</div>
               </div>
             </div>
-            <span class="source-chip" id="advisorSourceChip">Not yet requested</span>
+            <div class="advisor-head-actions">
+              <button type="button" class="btn-quiet ask-gemini-btn" id="askGeminiBtn">
+                Ask Gemini
+              </button>
+              <span class="source-chip" id="advisorSourceChip">Not yet requested</span>
+            </div>
           </div>
 
           <div class="briefing-body">
@@ -690,6 +695,70 @@
   </aside>
 
   <!-- =======================================================================
+       ASK GEMINI PANEL
+
+       Opened by the Ask Gemini button on the Advisor Briefing card. The
+       conversation is lived in js/chat.js: it posts to POST /api/ai/chat and
+       draws whatever Java answers.
+
+       Two labels are deliberate. Every model bubble is marked "Gemini" and
+       every person bubble "You", so a reply is never mistaken for the Java
+       rule summary in the card behind this panel. And the context line reports
+       only that inventory context *was available* - never that the model used
+       it, which no response can prove.
+
+       When Java reports chatAvailable: false the panel shows Java's message
+       and remedy and adds no bubble: there is no offline chat reply.
+       ======================================================================= -->
+  <div class="drawer-scrim" id="chatScrim" hidden></div>
+
+  <aside class="drawer chat-panel" id="chatPanel" role="dialog" aria-modal="true"
+         aria-labelledby="chatTitle" hidden>
+    <div class="drawer-head">
+      <div>
+        <h2 class="drawer-title" id="chatTitle">Ask Gemini</h2>
+        <p class="drawer-subtitle">
+          Ask about stock, expiry or reordering — or about running a small café in general.
+        </p>
+        <p class="chat-storage-note" id="chatStorageNote"></p>
+      </div>
+      <div class="drawer-head-actions">
+        <button type="button" class="btn-quiet btn-edit-item" id="chatClear">Clear</button>
+        <button type="button" class="icon-btn" id="chatClose" aria-label="Close Ask Gemini">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="drawer-body chat-body">
+      <div class="chat-notice" id="chatNotice" role="alert" hidden></div>
+
+      <div class="chat-messages" id="chatMessages">
+        <p class="empty-note">
+          No questions yet. Ask about stock, expiry or reordering — or about running a
+          small café in general.
+        </p>
+      </div>
+
+      <p class="chat-context" id="chatContext" hidden></p>
+    </div>
+
+    <form class="chat-form" id="chatForm">
+      <label class="field-label" for="chatInput">Your question</label>
+      <textarea class="input-clean chat-input" id="chatInput" rows="3"
+                maxlength="500" placeholder="e.g. What should I reorder this week?"></textarea>
+      <div class="chat-form-foot">
+        <span class="chat-hint" id="chatStatus"></span>
+        <span class="chat-counter" id="chatCounter">0 / 500</span>
+      </div>
+      <button type="submit" class="btn-brand-solid chat-send" id="chatSend">Ask Gemini</button>
+    </form>
+  </aside>
+
+  <!-- =======================================================================
        ADD / EDIT ITEM MODAL (Manager only)
 
        One modal serves both flows. Add Item is wired from step 9; Edit Item
@@ -823,6 +892,7 @@
   <script src="js/actions.js"></script>
   <script src="js/activity.js"></script>
   <script src="js/settings.js"></script>
+  <script src="js/chat.js"></script>
   <script src="js/app.js"></script>
 
 </body>

@@ -538,6 +538,7 @@ public final class Payloads {
 
     // ------------------------------------------------------- advisor briefing
 
+
     /**
      * The advisor's answer, always with both the AI text and the Java rule summary.
      *
@@ -618,6 +619,115 @@ public final class Payloads {
         json.comma();
         json.put("text", advisor.ruleSummary());
         json.endObject();
+    }
+
+    // ------------------------------------------------------------- AI chat
+
+    /**
+     * One chat answer, or a clear statement that chat is unavailable.
+     *
+     * <p>Three things this payload never does. It never puts rule-based text into
+     * {@code reply}, because chat has no offline answer and a local summary is not a reply
+     * to a question. It never labels a missing key as {@code "RULES"}, which is reserved for
+     * genuine Java-written text. And it never claims the model used the inventory context:
+     * {@code contextProvided} reports only whether the context text sent to the model was
+     * non-empty, which is a fact about the request rather than about the reply.</p>
+     *
+     * <p>Like the briefing, this answers 200 even when no answer was produced. The request
+     * was understood; what is missing is a configured key, and that is worth saying in the
+     * body rather than hiding behind an error status the page would have to special-case.</p>
+     */
+    public static String chat(ai.ChatService chat, ai.ChatService.Question question) {
+        Json json = new Json();
+        json.beginObject();
+        json.put("model", chat.modelName());
+        json.comma();
+        json.put("priorTurns", question.priorTurnCount());
+        json.comma();
+
+        if (!chat.isConfigured()) {
+            putChatUnavailable(json, "NoKey",
+                    "Gemini chat is unavailable: no AI key is configured on this server.",
+                    "Put gemini.apiKey in ai.properties, or set GEMINI_API_KEY, then restart"
+                            + " StockPulse. Chat needs a key; unlike the advisor briefing,"
+                            + " there is no offline chat reply.");
+            return json.endObject().toString();
+        }
+
+        try {
+            ai.ChatService.Answer answer = chat.ask(question);
+            json.put("chatAvailable", true);
+            json.comma();
+            json.put("source", "AI");
+            json.comma();
+            json.put("reply", answer.text());
+            json.comma();
+            json.put("unavailable", (String) null);
+            json.comma();
+            putContextFacts(json, answer);
+        } catch (exception.AdvisorUnavailableException e) {
+            json.put("chatAvailable", false);
+            json.comma();
+            json.put("source", "NONE");
+            json.comma();
+            json.putNull("reply");
+            json.comma();
+            json.name("unavailable").beginObject();
+            json.put("reason", e.getReason());
+            json.comma();
+            json.put("message", e.getMessage());
+            json.comma();
+            json.put("remediation", e.getRemediation() == null ? "" : e.getRemediation());
+            json.endObject();
+            json.comma();
+            // No answer was produced, so nothing was read: the context facts are reported
+            // as absent rather than as the context that happened to be built.
+            json.put("contextProvided", false);
+            json.comma();
+            json.put("contextItems", 0);
+            json.comma();
+            json.put("contextAsOf", (String) null);
+        }
+        return json.endObject().toString();
+    }
+
+    /**
+     * The three facts about the context that was sent.
+     *
+     * <p>{@code contextProvided} says the context text was non-empty. It does not say the
+     * model used it - nothing in a completion can prove that - so the page must not turn
+     * this field into "based on your stock data".</p>
+     */
+    private static void putContextFacts(Json json, ai.ChatService.Answer answer) {
+        json.put("contextProvided", answer.contextProvided());
+        json.comma();
+        json.put("contextItems", answer.contextItems());
+        json.comma();
+        json.put("contextAsOf", answer.contextAsOf() == null
+                ? null : DateText.format(answer.contextAsOf()));
+    }
+
+    private static void putChatUnavailable(Json json, String reason, String message,
+                                           String remediation) {
+        json.put("chatAvailable", false);
+        json.comma();
+        json.put("source", "NONE");
+        json.comma();
+        json.putNull("reply");
+        json.comma();
+        json.name("unavailable").beginObject();
+        json.put("reason", reason);
+        json.comma();
+        json.put("message", message);
+        json.comma();
+        json.put("remediation", remediation == null ? "" : remediation);
+        json.endObject();
+        json.comma();
+        json.put("contextProvided", false);
+        json.comma();
+        json.put("contextItems", 0);
+        json.comma();
+        json.put("contextAsOf", (String) null);
     }
 
     // --------------------------------------------------------------- activity

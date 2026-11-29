@@ -83,6 +83,12 @@
     wireItemModal();
     wireSettingsForm();
 
+    // The chat panel wires its own controls and restores its per-tab history.
+    // Nothing is fetched here: no AI request happens until someone asks.
+    if (global.StockPulseChat) {
+      global.StockPulseChat.init(api);
+    }
+
     state.subscribe(onStateChange);
 
     // Show a neutral placeholder rather than a stale dash while the first

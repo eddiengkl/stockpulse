@@ -500,7 +500,8 @@ public final class ApiCheck {
         server.Routes routes = new server.Routes(wiring.read, wiring.inventory, wiring.seasons,
                 wiring.settings, guard,
                 () -> new Snapshot(wiring.items, wiring.batches, wiring.sales, wiring.waste,
-                        wiring.seasons, wiring.activity, wiring.settings), wiring.advisor);
+                        wiring.seasons, wiring.activity, wiring.settings), wiring.advisor,
+                wiring.chat);
 
         WebServer failing = WebServer.start(0, new ApiHandler(routes));
         String savedBase = base;
@@ -1180,7 +1181,7 @@ public final class ApiCheck {
                     public void restore() {
                         throw new IllegalStateException("injected failure in restore()");
                     }
-                }, wiring.advisor);
+                }, wiring.advisor, wiring.chat);
     }
 
     /**
@@ -1804,7 +1805,8 @@ public final class ApiCheck {
         server.Routes routes = new server.Routes(wiring.read, wiring.inventory, wiring.seasons,
                 wiring.settings, guard,
                 () -> new Snapshot(wiring.items, wiring.batches, wiring.sales, wiring.waste,
-                        wiring.seasons, wiring.activity, wiring.settings), wiring.advisor);
+                        wiring.seasons, wiring.activity, wiring.settings), wiring.advisor,
+                wiring.chat);
 
         WebServer server = WebServer.start(0, new ApiHandler(routes));
         String savedBase = base;
@@ -2094,7 +2096,7 @@ public final class ApiCheck {
                     wiring.seasons, wiring.settings, wiring.guard,
                     () -> new Snapshot(wiring.items, wiring.batches, wiring.sales,
                             wiring.waste, wiring.seasons, wiring.activity, wiring.settings),
-                    advisor);
+                    advisor, new ai.ChatService(wiring.read, config, model));
             server = WebServer.start(0, new ApiHandler(routes));
             base = server.baseUrl();
             return get("/api/advisor/briefing");
