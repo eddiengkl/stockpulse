@@ -14,14 +14,22 @@
  *   - loads GET /api/items and wires the inventory toolbar (step 4)
  *   - opens the item detail drawer from a row and wires its close paths
  *     (step 5)
+ *   - wires sales, undo-sale, delivery and waste recording inside the drawer,
+ *     and the Add Item and Edit Item modals (steps 6 to 10)
+ *   - loads GET /api/activity when the Activity view is opened (step 11)
+ *   - prints the Settings view from the bootstrap payload (step 12A)
+ *   - wires the Settings form: three thresholds and the season choice, saved
+ *     with PUT /api/settings (step 12C)
  *
  * What this file does NOT do: decide any figure. It picks which values to
  * send to Java and hands the answers to the renderers. There is no arithmetic
  * and no filtering here.
  *
- * Still inert, waiting for their steps: the stock actions and the add/edit
- * forms (step 6), the activity log (step 7) and the settings form (step 8).
- * The Add Item button stays disabled throughout.
+ * The Settings form sends only the fields that changed and lets Java validate
+ * them. After a successful save, bootstrap, the dashboard and the item list
+ * are re-read quietly; the AI briefing is not re-requested. The Add Item and
+ * Edit Item controls are live for a Manager and stay disabled for Staff, who
+ * Java refuses anyway.
  */
 
 (function (global) {
@@ -73,6 +81,7 @@
     wireInventoryFilters();
     wireDrawer();
     wireItemModal();
+    wireSettingsForm();
 
     state.subscribe(onStateChange);
 
@@ -103,6 +112,11 @@
   function onStateChange(current, reason) {
     if (reason === 'bootstrap') {
       setLoaded();
+    } else if (reason === 'error') {
+      // Bootstrap itself failed, so there are no settings to print. The view
+      // says so using the same message the rest of the page reports.
+      StockPulseSettings.renderFailure(
+        describeError(current.lastError, 'The server\u2019s settings could not be loaded.'));
     } else if (reason === 'role') {
       // The new role's permissions are not known until bootstrap answers, so
       // the picker is briefly inert again rather than showing stale rights.
@@ -110,6 +124,19 @@
       setRoleNote('Switching role…');
     } else if (reason === 'view') {
       renderView(current.view);
+      // Activity is read when the view is opened, not on startup: nothing on
+      // the dashboard needs it. Entering it again re-reads the log, so an
+      // action recorded since the last visit is on screen. A request already
+      // in flight is joined rather than started twice.
+      if (current.view === 'activity') {
+        loadActivity();
+      }
+    } else if (reason === 'activityLoading') {
+      StockPulseActivity.renderLoading();
+    } else if (reason === 'activity') {
+      StockPulseActivity.render(current.activity);
+    } else if (reason === 'activityError') {
+      StockPulseActivity.renderFailure(describeError(current.lastError, 'The recorded actions could not be loaded.'));
     } else if (reason === 'items') {
       // The one and only place the table is painted. State emits this after
       // every successful item request — the first load and every filter
@@ -124,21 +151,34 @@
       // cached one is re-rendered with the new figures, so the AI text stays
       // as it was until something asks for a new briefing.
       StockPulseDashboard.render(current.dashboard, current.briefing);
+      // The dashboard payload carries the effective date the figures were
+      // computed for, which is the date shown in the top bar. Repainting it
+      // here keeps that bar right after anything that re-reads the dashboard —
+      // a settings save most of all, since a demo date changes the effective
+      // date without changing the role and so never passes through the
+      // bootstrap event. The value is Java's `today`, not a clock reading.
+      if (current.dashboard) {
+        renderDate(current.dashboard.today);
+      }
     } else if (reason === 'detailLoading') {
       openDrawerShell();
       StockPulseDrawer.renderLoading(current.detailId);
+      setEditItemAvailability();
     } else if (reason === 'detail') {
       StockPulseDrawer.render(current.detail);
       // The sale controls act on the item just rendered, so they are bound to
       // it here rather than left pointing at whatever was shown before. When
       // this render is the refresh after a sale, the answer on screen is kept.
       StockPulseActions.bindItem(current.detail, current.canManage(), current.keepSaleNote);
+      setEditItemAvailability();
     } else if (reason === 'detailError') {
       StockPulseDrawer.renderFailure(current.detailId, describeError(current.lastError, 'This item could not be loaded.'));
       StockPulseActions.reset();
+      setEditItemAvailability();
     } else if (reason === 'detailClosed') {
       StockPulseActions.reset();
       closeDrawerShell();
+      setEditItemAvailability();
     } else if (reason === 'saleBusy') {
       StockPulseActions.setBusy(true);
     } else if (reason === 'saleDone') {
@@ -176,6 +216,77 @@
       // The modal stays open with what was typed still in it, so a wrong price
       // can be corrected without re-entering the rest.
       setItemNote(describeError(current.lastError, 'The item could not be added.'), 'error');
+    } else if (reason === 'editItemBusy') {
+      setItemSaving(true);
+    } else if (reason === 'editItemDone') {
+      setItemSaving(false);
+      onItemEdited(current.editItemResult);
+    } else if (reason === 'editItemFailed') {
+      setItemSaving(false);
+      setItemNote(describeError(current.lastError, 'The changes could not be saved.'), 'error');
+    } else if (reason === 'settingsBusy') {
+      // The form has already marked itself busy; nothing to draw.
+    } else if (reason === 'settingsSaved') {
+      // The PUT succeeded. Everything that follows is about the display, not
+      // about the save: see 'settingsRefreshed' / 'settingsRefreshFailed'.
+      // `finished` is false: the round is still running, so the form stays
+      // locked and the note is written but the boxes are not reopened yet.
+      StockPulseSettings.renderSaved(current.settingsResult, null, false, null, false);
+    } else if (reason === 'settingsRefreshed') {
+      // Bootstrap, dashboard and the item list have all been re-read - this is
+      // the single event that says so. The Settings view keeps Java's message;
+      // the dashboard is repainted from the new payload with the cached
+      // briefing, which was not re-requested. `finished` is true: the form
+      // comes back now, after the payload it is filled from.
+      StockPulseSettings.renderSaved(current.settingsResult, current.bootstrap, false, null, true);
+      StockPulseDashboard.render(current.dashboard, current.briefing);
+    } else if (reason === 'settingsRefreshFailed') {
+      // The save worked and at least one re-read did not. Said in that order,
+      // and with the part that fell short named, so it cannot be mistaken for
+      // a failed save. `current.bootstrap` is passed only when bootstrap itself
+      // answered: a bootstrap that failed has nothing to paint from, and the
+      // save response's own settings block is enough to state the mode.
+      StockPulseSettings.renderSaved(current.settingsResult,
+        current.settingsRefreshFailure
+          && current.settingsRefreshFailure.failed.indexOf('settings') >= 0
+          ? null : current.bootstrap,
+        true, current.settingsRefreshFailure, true);
+    } else if (reason === 'settingsRejected') {
+      StockPulseSettings.renderRejected(current.lastError);
+    } else if (reason === 'settingsBlocked') {
+      StockPulseSettings.renderBlocked(current.lastError, current.writesBlocked());
+      setAddItemAvailability();
+    } else if (reason === 'seasonBusy') {
+      // The form has already locked itself; nothing to draw.
+    } else if (reason === 'seasonSaved') {
+      // The range was saved. `finished` is false: the round that re-reads
+      // bootstrap, the dashboard and the items is still running, so the form
+      // stays locked and the row is not reopened yet.
+      StockPulseSettings.renderSeasonSaved(current.seasonResult, null, false, null, false);
+    } else if (reason === 'seasonRefreshed') {
+      // Bootstrap, dashboard and items all answered. The seasons block in the
+      // new bootstrap is what repaints the rows - including the resolved
+      // season, which is Java's answer and never computed here.
+      StockPulseSettings.renderSeasonSaved(current.seasonResult, current.bootstrap,
+        false, null, true);
+      StockPulseSettings.endSeasonRound();
+      StockPulseDashboard.render(current.dashboard, current.briefing);
+    } else if (reason === 'seasonRefreshFailed') {
+      // Saved, but a re-read did not answer. Said in that order, with the part
+      // that fell short named, so it cannot be mistaken for a failed save.
+      StockPulseSettings.renderSeasonSaved(current.seasonResult,
+        current.seasonRefreshFailure
+          && current.seasonRefreshFailure.failed.indexOf('settings') >= 0
+          ? null : current.bootstrap,
+        true, current.seasonRefreshFailure, true);
+      StockPulseSettings.endSeasonRound();
+    } else if (reason === 'seasonRejected') {
+      StockPulseSettings.endSeasonRound();
+      StockPulseSettings.renderSeasonRejected(current.lastError);
+    } else if (reason === 'seasonBlocked') {
+      StockPulseSettings.endSeasonRound();
+      StockPulseSettings.renderBlocked(current.lastError, current.writesBlocked());
+      setAddItemAvailability();
     }
   }
 
@@ -193,8 +304,38 @@
     setAddItemAvailability();
     clearStatus();
 
+    // Settings are part of the bootstrap payload, so they are painted here
+    // rather than requested separately. A new payload also re-states the
+    // role's permissions, so the form's controls follow the new role.
+    StockPulseSettings.render(data);
+
     loadDashboard();
     loadItems();
+
+    // A role change made while Activity is on screen re-reads the log once,
+    // here, after the new role's bootstrap answer has arrived. Switching to
+    // Activity later loads it on entry instead, so this is the only path that
+    // fires an activity request outside the view switch.
+    state.refreshActivityIfShowing();
+  }
+
+  /* ----------------------------------------------------------------- activity */
+
+  /**
+   * Asks for GET /api/activity.
+   *
+   * Called when the Activity view is entered, and after a bootstrap answer
+   * that arrives while it is on screen. The request itself and the painting
+   * are done elsewhere: `loadActivity` decides whether a call is needed at
+   * all, and the 'activity' / 'activityError' events paint the result, so the
+   * first visit and every later one take the same path.
+   *
+   * The rejection is swallowed because the event has already reported it.
+   */
+  function loadActivity() {
+    state.loadActivity().catch(function () {
+      // Reported by the 'activityError' event handled in `onStateChange`.
+    });
   }
 
   /* --------------------------------------------------------------- dashboard */
@@ -767,6 +908,53 @@
     { id: 'fMultiplier', field: 'seasonalMultiplier', numeric: true, required: false }
   ];
 
+  /**
+   * Which field of the item detail payload fills which box.
+   *
+   * Java's own values, copied across unchanged: no conversion, no rounding and
+   * no defaults. `seasonName` is the one exception handled by hand below,
+   * because `null` means "no season" and has to become the None option.
+   */
+  var EDIT_PREFILL = [
+    { id: 'fItemId', from: 'itemId', kind: 'text' },
+    { id: 'fItemType', from: 'itemType', kind: 'select' },
+    { id: 'fName', from: 'name', kind: 'text' },
+    { id: 'fCategory', from: 'category', kind: 'text' },
+    { id: 'fUnit', from: 'unit', kind: 'text' },
+    { id: 'fSellingPrice', from: 'sellingPrice', kind: 'number' },
+    { id: 'fUnitCost', from: 'unitCost', kind: 'number' },
+    { id: 'fShelfLife', from: 'shelfLifeDays', kind: 'number' },
+    { id: 'fPackSize', from: 'packSize', kind: 'number' },
+    { id: 'fSupplier', from: 'supplierName', kind: 'text' },
+    { id: 'fLeadTime', from: 'leadTimeDays', kind: 'number' }
+  ];
+
+  /**
+   * The item being edited, or null when the modal is adding.
+   *
+   * Held here rather than in state.js because it is a fact about the open
+   * dialog, not about the data: nothing outside this file reads it.
+   */
+  var editingItemId = null;
+
+  /** The wording the modal shows in each mode. */
+  var MODAL_TEXT = {
+    add: {
+      title: 'Add item',
+      save: 'Save item',
+      note: 'Every rule is checked in Java. If a value is refused, the reason it gives is shown here.',
+      idHint: 'Required by the server. It is the key this item is stored under and cannot be changed later.',
+      typeHint: 'Fixed once the item is added, because its records were made against this type.'
+    },
+    edit: {
+      title: 'Edit item',
+      save: 'Save changes',
+      note: 'The id and type are fixed. Every other rule is checked in Java, and any refusal is shown here.',
+      idHint: 'Fixed. It is the key this item is stored under, so changing it would orphan its batches, sales and waste records.',
+      typeHint: 'Fixed, because this item\'s records were made against this type. Add a new item to change it.'
+    }
+  };
+
   /** Human names for the fields, used only when the browser catches a blank box. */
   var FIELD_LABELS = {
     itemId: 'an item id',
@@ -803,6 +991,11 @@
       save.addEventListener('click', submitItem);
     }
 
+    var edit = document.getElementById('editItemBtn');
+    if (edit) {
+      edit.addEventListener('click', openEditItemModal);
+    }
+
     // The season picker only matters when a season is chosen, so the
     // multiplier is disabled while "None" is selected. Java still validates
     // both, and still accepts a blank season.
@@ -823,8 +1016,9 @@
     return Boolean(modal) && !modal.hidden;
   }
 
-  /** Clears every field of the add form back to its placeholder state. */
+  /** Clears every field of the form back to its add-mode state. */
   function resetItemForm() {
+    editingItemId = null;
     for (var i = 0; i < ADD_ITEM_FIELDS.length; i++) {
       var field = document.getElementById(ADD_ITEM_FIELDS[i].id);
       if (!field) {
@@ -842,8 +1036,179 @@
     if (type) {
       type.value = 'PERISHABLE';
     }
-    setItemNote('Every rule is checked in Java. If a value is refused, the reason it gives is shown here.', '');
+    applyModalMode('add');
     syncSeasonFields();
+  }
+
+  /**
+   * Switches the modal between adding and editing.
+   *
+   * The id and type are locked in edit mode because Java refuses to change
+   * either: the id is the key the item is stored under, and the type decides
+   * which subclass exists, so both are sent back unchanged. Disabling the two
+   * boxes stops a Manager typing into a field whose value would be ignored —
+   * the values still travel in the request.
+   */
+  function applyModalMode(mode) {
+    var words = MODAL_TEXT[mode] || MODAL_TEXT.add;
+    var editing = mode === 'edit';
+
+    var title = document.getElementById('itemModalTitle');
+    if (title) {
+      title.textContent = words.title;
+    }
+    var save = document.getElementById('itemModalSave');
+    if (save) {
+      save.textContent = words.save;
+    }
+    var note = document.getElementById('itemModalNote');
+    if (note) {
+      setItemNote(words.note, '');
+    }
+
+    var idHint = document.getElementById('fItemIdHint');
+    if (idHint) {
+      idHint.textContent = words.idHint;
+    }
+    var typeHint = document.getElementById('fItemTypeHint');
+    if (typeHint) {
+      typeHint.textContent = words.typeHint;
+    }
+
+    var idField = document.getElementById('fItemId');
+    if (idField) {
+      idField.disabled = editing;
+    }
+    var typeField = document.getElementById('fItemType');
+    if (typeField) {
+      typeField.disabled = editing;
+    }
+  }
+
+  /**
+   * Opens the modal on the item currently in the drawer, prefilled from Java.
+   *
+   * Every value comes from the detail payload the drawer is already showing,
+   * and the form refuses to open when a field the update route requires is
+   * missing from it. `EDIT_REQUIRED_FROM_PAYLOAD` names those fields, and an
+   * absent one is a reason to stop rather than to substitute a default:
+   * `applySeason` clears an item's season whenever `season` is absent or blank,
+   * so a guessed season would erase the assignment on save.
+   *
+   * A season Java knows but the picker does not is a different failure. The
+   * item's name is real, but there is no option to select, so whatever the
+   * form sent would be a different season or none. The modal still opens, so
+   * the Manager can see the item, but Save is disabled and the footer says
+   * which name is unrecognised: no request is made, so nothing is rewritten.
+   */
+  function openEditItemModal() {
+    if (!state.canManage() || state.writesBlocked()) {
+      return;
+    }
+    var detail = state.detail;
+    if (!detail || !detail.itemId) {
+      return;
+    }
+    var missing = missingEditFields(detail);
+    if (missing.length > 0) {
+      setStatus('This item cannot be edited here because the server did not send '
+        + missing.join(' or ') + '. Saving without it would change the item, so the form stays closed.');
+      return;
+    }
+
+    resetItemForm();
+    fillSeasonOptions();
+
+    editingItemId = detail.itemId;
+    for (var i = 0; i < EDIT_PREFILL.length; i++) {
+      var spec = EDIT_PREFILL[i];
+      var element = document.getElementById(spec.id);
+      if (!element) {
+        continue;
+      }
+      var value = detail[spec.from];
+      element.value = (value === null || value === undefined) ? '' : String(value);
+    }
+
+    // `null` is Java saying "no season", which is the None option. A name is
+    // selected only if that exact option exists. Otherwise there is no option
+    // to select, and sending anything else would reassign or clear the season
+    // on save, so the select and the Save button are both disabled.
+    var season = document.getElementById('fSeason');
+    var seasonKnown = detail.seasonName === null;
+    if (season && detail.seasonName !== null && hasOption(season, detail.seasonName)) {
+      season.value = detail.seasonName;
+      seasonKnown = true;
+    }
+    syncSeasonFields();
+
+    var multiplier = document.getElementById('fMultiplier');
+    if (multiplier && season && season.value !== '') {
+      multiplier.value = String(detail.seasonalMultiplier);
+    }
+
+    applyModalMode('edit');
+    if (!seasonKnown) {
+      if (season) {
+        season.disabled = true;
+      }
+      var save = document.getElementById('itemModalSave');
+      if (save) {
+        save.disabled = true;
+      }
+      // After applyModalMode, which writes the mode's own note.
+      setItemNote('This item\'s season is "' + String(detail.seasonName)
+        + '", which is not in the season list, so its season cannot be kept. Saving is disabled to avoid rewriting it.', 'error');
+    }
+
+    var modal = document.getElementById('itemModal');
+    var scrim = document.getElementById('itemModalScrim');
+    if (modal) {
+      modal.hidden = false;
+    }
+    if (scrim) {
+      scrim.hidden = false;
+    }
+    // With Save disabled there is nothing to do at the top of the form, so the
+    // close control takes the focus instead of a field the Manager cannot use.
+    var first = seasonKnown
+      ? document.getElementById('fName')
+      : document.getElementById('itemModalClose');
+    if (first) {
+      first.focus();
+    }
+  }
+
+  /** True when the select already holds an option with this exact value. */
+  function hasOption(select, value) {
+    for (var i = 0; i < select.options.length; i++) {
+      if (select.options[i].value === value) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The fields an edit needs but the item payload might not carry.
+   *
+   * `itemType` is here because the route requires it in the body, not because
+   * it is editable. The list is checked against the payload rather than
+   * assumed, so a field that stops being sent fails loudly instead of being
+   * silently submitted as a blank.
+   */
+  var EDIT_REQUIRED_FROM_PAYLOAD = ['itemType', 'seasonName', 'shelfLifeDays'];
+
+  /** Which of those the payload actually carried. */
+  function missingEditFields(detail) {
+    var missing = [];
+    for (var i = 0; i < EDIT_REQUIRED_FROM_PAYLOAD.length; i++) {
+      var key = EDIT_REQUIRED_FROM_PAYLOAD[i];
+      if (!Object.prototype.hasOwnProperty.call(detail, key)) {
+        missing.push(key);
+      }
+    }
+    return missing;
   }
 
   /** Fills the season picker from Java's bootstrap list. */
@@ -923,22 +1288,55 @@
     if (scrim) {
       scrim.hidden = true;
     }
-    var open = document.getElementById('addItemBtn');
-    if (open) {
-      open.focus();
+    // A season select or Save button disabled for an unknown name must not
+    // stay that way for the next open, and an edit must not leak into add.
+    var season = document.getElementById('fSeason');
+    if (season) {
+      season.disabled = false;
+    }
+    var wasEditing = editingItemId !== null;
+    editingItemId = null;
+    applyModalMode('add');
+    var save = document.getElementById('itemModalSave');
+    if (save) {
+      save.disabled = false;
+    }
+    // Focus goes back to whichever control opened the dialog.
+    var target = document.getElementById(wasEditing ? 'editItemBtn' : 'addItemBtn');
+    if (target && !target.hidden) {
+      target.focus();
     }
   }
 
   /**
-   * Sends the add-item form to Java.
+   * Sends the item form to Java, adding or editing as the modal was opened.
    *
    * The only checks made here are that a required box is not empty. Every
    * rule - is the id free, is the price non-negative, is the pack size at
    * least 1, does the season exist - is Java's, and its refusal is shown in
    * the footer exactly as it was worded.
+   *
+   * An edit sends `itemType` back unchanged because the route requires it, and
+   * omits `itemId` because the id travels in the URL.
    */
   function submitItem() {
     if (!state.canManage() || state.writesBlocked()) {
+      return;
+    }
+    if (editingItemId === null && !isItemModalOpen()) {
+      return;
+    }
+    // A disabled Save means the form decided this item cannot be saved (an
+    // unrecognised season). Bail out here too, so a programmatic click on the
+    // button still cannot produce a request that would rewrite the item.
+    var saveBox = document.getElementById('itemModalSave');
+    if (saveBox && saveBox.disabled) {
+      return;
+    }
+    // The season select is disabled in the same situation: sending its value
+    // would send whatever happens to be selected, which is not the item's.
+    var seasonBox = document.getElementById('fSeason');
+    if (seasonBox && seasonBox.disabled) {
       return;
     }
 
@@ -970,6 +1368,15 @@
       delete fields.seasonalMultiplier;
     }
 
+    if (editingItemId !== null) {
+      var itemId = editingItemId;
+      delete fields.itemId;
+      state.updateItem(itemId, fields).catch(function () {
+        // Reported by the 'editItemFailed' event in `onStateChange`.
+      });
+      return;
+    }
+
     state.addItem(fields).catch(function () {
       // Reported by the 'addItemFailed' event in `onStateChange`.
     });
@@ -979,12 +1386,28 @@
   function setItemSaving(saving) {
     var save = document.getElementById('itemModalSave');
     var close = document.getElementById('itemModalClose');
+    var label = MODAL_TEXT[editingItemId !== null ? 'edit' : 'add'].save;
     if (save) {
       save.disabled = saving;
-      save.textContent = saving ? 'Saving…' : 'Save item';
+      save.textContent = saving ? 'Saving…' : label;
     }
     if (close) {
       close.disabled = saving;
+    }
+  }
+
+  /**
+   * Closes the modal and says what Java saved.
+   *
+   * The drawer, list and dashboard refresh is started by the state layer, best
+   * effort: the item is already saved by the time this runs, so a slow or
+   * failed refresh must not turn a successful edit into a reported failure.
+   * The message is Java's own sentence.
+   */
+  function onItemEdited(result) {
+    closeItemModal();
+    if (result && result.message) {
+      setStatus(Format.text(result.message));
     }
   }
 
@@ -1013,19 +1436,132 @@
    */
   function setAddItemAvailability() {
     var button = document.getElementById('addItemBtn');
+    if (button) {
+      if (state.writesBlocked()) {
+        button.disabled = true;
+        button.title = 'Saving is blocked until the data files are recovered';
+      } else if (state.canManage()) {
+        button.disabled = false;
+        button.title = 'Add a new item to the catalogue';
+      } else {
+        button.disabled = true;
+        button.title = 'Manager only';
+      }
+    }
+    setEditItemAvailability();
+  }
+
+  /**
+   * The drawer's Edit button: the same Manager and write-block rules.
+   *
+   * Hidden rather than disabled when it cannot be used, matching how the undo
+   * control already treats a Staff viewer: a control that can only produce a
+   * refusal is not worth showing. It also needs an item on screen to act on.
+   */
+  function setEditItemAvailability() {
+    var button = document.getElementById('editItemBtn');
     if (!button) {
       return;
     }
-    if (state.writesBlocked()) {
-      button.disabled = true;
-      button.title = 'Saving is blocked until the data files are recovered';
-    } else if (state.canManage()) {
-      button.disabled = false;
-      button.title = 'Add a new item to the catalogue';
-    } else {
-      button.disabled = true;
-      button.title = 'Manager only';
+    var usable = state.canManage() && !state.writesBlocked() && state.detail && state.detail.itemId;
+    button.hidden = !usable;
+  }
+
+  /* --------------------------------------------------------------- settings */
+
+  /**
+   * The Settings form's controls.
+   *
+   * Nothing here validates a value. The number boxes are read as typed and
+   * sent to Java, which refuses what it does not accept in its own words; a
+   * range check duplicated here would be a second rule that could disagree
+   * with the one that actually saves.
+   *
+   * The season-from-date checkbox does change the season select's
+   * availability, because that is a permission question rather than a
+   * validation one: with the months choosing the season, the stored name has
+   * no effect and editing it would be editing something the server is not
+   * reading. It is disabled, not cleared, so the stored name survives.
+   */
+  function wireSettingsForm() {
+    // The demo-date box is watched exactly like the numbers: its text is sent as
+    // typed and Java decides whether it is a date. No parsing, no masking and no
+    // input filtering here - a keyboard filter would make "31/02/2026" hard to
+    // type, and then Java could never say why it was refused.
+    var watched = ['fSetWindow', 'fSetMargin', 'fSetHorizon', 'fSetDemoDate'];
+    for (var i = 0; i < watched.length; i++) {
+      var box = document.getElementById(watched[i]);
+      if (box) {
+        box.addEventListener('input', function () {
+          StockPulseSettings.onFormChanged();
+        });
+      }
     }
+
+    var season = document.getElementById('fSetSeason');
+    if (season) {
+      season.addEventListener('change', function () {
+        StockPulseSettings.onFormChanged();
+      });
+    }
+
+    var fromDate = document.getElementById('fSetSeasonFromDate');
+    if (fromDate) {
+      fromDate.addEventListener('change', function () {
+        // The indicator on screen stays Java's until a save is answered; the
+        // checkbox only decides which control is editable.
+        StockPulseSettings.syncSeasonControl();
+        StockPulseSettings.onFormChanged();
+      });
+    }
+
+    var saveButton = document.getElementById('settingsSave');
+    if (saveButton) {
+      saveButton.addEventListener('click', function () {
+        submitSettings();
+      });
+    }
+
+    var resetButton = document.getElementById('settingsReset');
+    if (resetButton) {
+      resetButton.addEventListener('click', function () {
+        StockPulseSettings.reset();
+      });
+    }
+
+    // The save is started from the form, which owns the changed-field
+    // comparison. This bridge is how it reaches `state`.
+    global.StockPulseAppSaveSettings = function (fields) {
+      if (!state.canManage() || state.writesBlocked()) {
+        return;
+      }
+      state.saveSettings(fields).catch(function () {
+        // Reported by the 'settingsRejected' / 'settingsBlocked' events.
+      });
+    };
+
+    // The same bridge for one season's month range. The form has already
+    // locked itself and recorded which season is in flight, so there is
+    // nothing to do here but send; if the role or the write block says no,
+    // the round is ended so the form cannot stay locked behind a request
+    // that was never made.
+    global.StockPulseAppSaveSeason = function (seasonName, fields) {
+      if (!state.canManage() || state.writesBlocked()) {
+        StockPulseSettings.endSeasonRound();
+        return;
+      }
+      state.saveSeasonRange(seasonName, fields).catch(function () {
+        // Reported by the 'seasonRejected' / 'seasonBlocked' events.
+      });
+    };
+  }
+
+  /** The Save button's handler: the form decides what, if anything, is sent. */
+  function submitSettings() {
+    if (!state.canManage() || state.writesBlocked()) {
+      return;
+    }
+    StockPulseSettings.save();
   }
 
   /* ------------------------------------------------------------------ views */

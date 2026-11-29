@@ -16,6 +16,24 @@
 (function (global) {
   'use strict';
 
+  /**
+   * True when a failure means the server has blocked writes.
+   *
+   * Java answers a failed save with 503 and names the state in `detail`, as
+   * `writesBlocked=true;...`. The flag is read rather than the status alone,
+   * because a 503 can also mean the advisor is unavailable - and that has
+   * nothing to do with whether saving works.
+   */
+  function isWriteBlocked(error) {
+    if (!error) {
+      return false;
+    }
+    if (error.code === 'DataFileException' || error.code === 'StorageBlockedException') {
+      return true;
+    }
+    return typeof error.detail === 'string' && error.detail.indexOf('writesBlocked=true') >= 0;
+  }
+
   function State(api) {
     this.api = api;
 
@@ -33,6 +51,35 @@
 
     /** GET /api/advisor/briefing, as returned. Null until loaded. */
     this.briefing = null;
+
+    /**
+     * GET /api/activity, as returned. Null until the Activity view asks.
+     *
+     * The entries arrive newest first, already limited by Java, with the time
+     * as a finished string. Nothing is sorted, counted or re-formatted from
+     * this object.
+     */
+    this.activity = null;
+
+    /**
+     * True while an activity request is in flight, so entering the view twice
+     * in quick succession cannot start a second request.
+     */
+    this.activityLoading = false;
+
+    /**
+     * Which request generation the activity state belongs to.
+     *
+     * Bumped by `clearActivity`, which a role change calls. A request is
+     * stamped with the value it started under; only a handler whose stamp
+     * still matches may write `activity`, `activityLoading` or `lastError`, or
+     * emit an event. This is what stops an answer from the previous role
+     * landing after the new role has already loaded.
+     */
+    this.activityGeneration = 0;
+
+    /** The promise of the activity request in flight, for joining. */
+    this.activityRequest = null;
 
     /**
      * GET /api/items, as returned, for the filters currently applied.
@@ -85,6 +132,12 @@
     /** The last add-item answer, as Java sent it. Null until one arrives. */
     this.addItemResult = null;
 
+    /** True while an edit-item request is in flight. */
+    this.editItemBusy = false;
+
+    /** The last edit-item answer, as Java sent it. Null until one arrives. */
+    this.editItemResult = null;
+
     /**
      * True only while the refresh that follows a sale or undo is in flight.
      *
@@ -95,6 +148,45 @@
 
     /** True while a bootstrap request is in flight. */
     this.loading = false;
+
+    /**
+     * Which request generation the bootstrap state belongs to.
+     *
+     * Bumped by `setRole`, which drops the payload the previous role loaded.
+     * A quiet refresh started before the picker moved is stamped with the
+     * value it started under; only a handler whose stamp still matches may
+     * write `bootstrap` or emit. Without this, a slow answer for the old role
+     * would land after the new role had already loaded and quietly reinstate
+     * a payload describing permissions the person is no longer on screen.
+     */
+    this.bootstrapGeneration = 0;
+
+    /** True while a settings save is in flight. */
+    this.settingsBusy = false;
+
+    /** The last saved-settings answer, as Java sent it. Null until one arrives. */
+    this.settingsResult = null;
+
+    /**
+     * Why the refresh that followed the last save fell short, or null.
+     *
+     * `{ failed: ['dashboard'|'items'|'settings'], error }`. It exists so the
+     * note can name the parts of the screen that are behind instead of saying
+     * "the refresh failed" when only one of three requests did.
+     */
+    this.settingsRefreshFailure = null;
+
+    /** True while a season range save is in flight. */
+    this.seasonBusy = false;
+
+    /** The season name whose range was last sent, or null. */
+    this.seasonName = null;
+
+    /** The last saved-season-range answer, as Java sent it. */
+    this.seasonResult = null;
+
+    /** Why the refresh that followed a season save fell short, or null. */
+    this.seasonRefreshFailure = null;
 
     this.listeners = [];
   }
@@ -180,6 +272,13 @@
     this.dashboard = null;
     this.briefing = null;
     this.items = null;
+    // A quiet refresh already in flight belongs to the role being left. Bumping
+    // the generation is what stops its answer landing after this one: see
+    // `bootstrapGeneration`.
+    this.bootstrapGeneration = this.bootstrapGeneration + 1;
+    // The activity payload echoes the role that asked for it, so it goes too;
+    // see `clearActivity` for why the in-flight record is dropped as well.
+    this.clearActivity();
     // The open drawer's payload was also fetched under the old role, so it is
     // dropped too; the drawer closes rather than showing a stale item.
     this.detail = null;
@@ -219,6 +318,110 @@
       self.briefing = null;
       self.emit('briefingError');
       throw error;
+    });
+  };
+
+  /**
+   * Loads GET /api/activity, the recorded actions newest first.
+   *
+   * The route takes no parameters and is not restricted by role, so the whole
+   * request is "ask, store, hand back". The payload is kept exactly as
+   * returned: the entries are in Java's order, Java limited how many there
+   * are, and every string in each entry was formatted by Java. Nothing here
+   * sorts them, counts them, trims the list or turns a time into "3 hours
+   * ago".
+   *
+   * A request already in flight is joined rather than duplicated, so clicking
+   * back and forth between views cannot stack up activity calls.
+   *
+   * Every request is stamped with the generation it was started in, and only
+   * a handler whose stamp still matches `activityGeneration` may write state
+   * or emit. `clearActivity` - called on a role change - bumps the generation,
+   * which is what stops a request started under the previous role from
+   * landing after the new one: its handlers see a stale stamp, change
+   * nothing, and emit nothing. Without the check, an old answer arriving last
+   * would overwrite the new role's payload, clear its loading flag, and put
+   * its own error or list on screen.
+   */
+  State.prototype.loadActivity = function () {
+    var self = this;
+    if (this.activityLoading) {
+      return this.activityRequest;
+    }
+
+    // The generation this request belongs to. It is captured once, here, so
+    // the handlers can tell whether their request is still the current one.
+    var generation = this.activityGeneration;
+
+    this.activityLoading = true;
+    this.emit('activityLoading');
+
+    this.activityRequest = this.api.activity().then(function (data) {
+      if (!self.activityIsCurrent(generation)) {
+        // A later generation has taken over. This answer describes a role the
+        // picker has already left, so it is returned to the caller and goes no
+        // further: no payload, no loading change, no event.
+        return data;
+      }
+      self.activityLoading = false;
+      self.activity = data;
+      self.lastError = null;
+      self.emit('activity');
+      return data;
+    }, function (error) {
+      if (!self.activityIsCurrent(generation)) {
+        // The failure belongs to the previous generation too. It is not this
+        // role's error, so it is neither stored nor shown.
+        throw error;
+      }
+      self.activityLoading = false;
+      self.activity = null;
+      self.lastError = error;
+      self.emit('activityError');
+      throw error;
+    });
+
+    return this.activityRequest;
+  };
+
+  /** True when `generation` is still the one the activity state belongs to. */
+  State.prototype.activityIsCurrent = function (generation) {
+    return generation === this.activityGeneration;
+  };
+
+  /**
+   * Drops the activity payload, the request in flight, and any handler still
+   * waiting on an older one.
+   *
+   * Called when the role changes: the payload echoes the role that asked for
+   * it, so it describes the previous role once the picker moves. Bumping the
+   * generation is the part that matters - it invalidates the success and
+   * failure handlers of every request started before this call, so an answer
+   * that arrives later cannot write over what the new role loaded. The
+   * pending reference is cleared as well, so the next request is not joined to
+   * a request from the previous role.
+   */
+  State.prototype.clearActivity = function () {
+    this.activityGeneration = this.activityGeneration + 1;
+    this.activity = null;
+    this.activityLoading = false;
+    this.activityRequest = null;
+  };
+
+  /**
+   * Re-reads the activity log for the role now selected.
+   *
+   * Called after a new bootstrap payload arrives, and only when the Activity
+   * view is the one on screen: opening the view later loads it on entry, so a
+   * role change made while the dashboard is showing costs no activity
+   * request.
+   */
+  State.prototype.refreshActivityIfShowing = function () {
+    if (this.view !== 'activity') {
+      return null;
+    }
+    return this.loadActivity().catch(function () {
+      // Reported by the 'activityError' event.
     });
   };
 
@@ -483,8 +686,9 @@
   /**
    * Adds an item to the catalogue and refreshes what the page shows after.
    *
-   * Every field goes to Java exactly as typed - nothing is converted, rounded
-   * or defaulted here. Whether the id is free, whether the prices are sane,
+   * Every field goes to Java exactly as typed - nothing is converted or
+   * defaulted here, and the form trims surrounding whitespace before it
+   * calls this method. Whether the id is free, whether the prices are sane,
    * whether the pack size and lead time make sense and whether the season
    * exists are all Java's decisions, and its refusal is shown as sent.
    *
@@ -510,6 +714,39 @@
       self.addItemResult = null;
       self.lastError = error;
       self.emit('addItemFailed');
+      throw error;
+    });
+  };
+
+  /**
+   * Saves changes to an existing item and refreshes what the page shows after.
+   *
+   * The id is the URL, not a field: Java fixes an item's id and type once it
+   * exists, so this method forwards the same body the add form sends minus the
+   * id. Whether a price is sane, whether the pack size and lead time make sense
+   * and whether the season exists are all Java's decisions, and its refusal is
+   * shown as sent.
+   *
+   * The refresh is best effort and re-uses the stock-change path, so the
+   * drawer, the list and the dashboard are all re-read from the server. The
+   * AI briefing is not re-requested: the cached text is re-rendered.
+   */
+  State.prototype.updateItem = function (itemId, fields) {
+    var self = this;
+    this.editItemBusy = true;
+    this.editItemResult = null;
+    this.emit('editItemBusy');
+    return this.api.updateItem(itemId, fields).then(function (result) {
+      self.editItemBusy = false;
+      self.editItemResult = result;
+      self.emit('editItemDone');
+      self.refreshAfterChange(itemId);
+      return result;
+    }, function (error) {
+      self.editItemBusy = false;
+      self.editItemResult = null;
+      self.lastError = error;
+      self.emit('editItemFailed');
       throw error;
     });
   };
@@ -555,6 +792,306 @@
       // Keep whatever the dashboard was already showing. Nothing is reported:
       // the stock change itself was accepted by the server.
       self.lastError = null;
+    });
+  };
+
+  /**
+   * Re-reads GET /api/bootstrap after a save, without re-requesting anything
+   * else.
+   *
+   * This is the narrow half of a full load. It answers a different question
+   * from `loadBootstrap`: the role has not changed, so the payload describes
+   * the same role as before, and only the settings (and the dates and seasons
+   * that follow from them) are worth re-reading.
+   *
+   * It therefore does not emit 'bootstrap'. That event is what `setLoaded()`
+   * answers, and `setLoaded()` loads the dashboard *and* the AI briefing *and*
+   * the activity log - three requests this call must not cause.
+   *
+   * It emits nothing at all. 'settingsRefreshed' means the *whole* round is
+   * done, and bootstrap is only one of its three requests: emitting here would
+   * say the screen matches the server while the dashboard and the item list
+   * were still missing, and would make one save produce two "refreshed"
+   * events. Only `refreshAfterSettings` - which can see all three - emits it,
+   * exactly once. This method just reports its own answer to that caller.
+   *
+   * A stale answer is ignored. `bootstrapGeneration` is captured before the
+   * request; if the picker moves while it is in flight, the generation is
+   * bumped and this handler sees that its stamp no longer matches. It then
+   * writes nothing, so the previous role's settings cannot overwrite the ones
+   * the new role just loaded. The caller is told, rather than left waiting, by
+   * resolving with null.
+   */
+  State.prototype.refreshBootstrapQuietly = function () {
+    var self = this;
+    var generation = this.bootstrapGeneration;
+    var role = this.role;
+    this.api.setRole(role);
+
+    return this.api.bootstrap().then(function (data) {
+      if (generation !== self.bootstrapGeneration || role !== self.role) {
+        // The picker moved while this was in flight. The answer describes a
+        // role the page has already left.
+        return null;
+      }
+      self.bootstrap = data;
+      self.lastError = null;
+      return data;
+    }, function (error) {
+      if (generation !== self.bootstrapGeneration || role !== self.role) {
+        // The failure belongs to a role the page has already left. It is marked
+        // so the round it belongs to is not reported as a failed refresh: the
+        // new role's load is the one that decides what is on screen.
+        error.stale = true;
+        throw error;
+      }
+      self.lastError = error;
+      throw error;
+    });
+  };
+
+  /**
+   * Saves the changed settings and then re-reads what they affect.
+   *
+   * `fields` holds only the fields the form found to differ, in the names the
+   * route reads. Nothing is added to it here: which fields are sent is decided
+   * by the form, and whether each value is acceptable is decided by Java.
+   *
+   * The three steps are deliberately separate events, because they are three
+   * separate facts and merging them would mislead:
+   *
+   *   'settingsSaved'      - the PUT succeeded. This is the fact that matters,
+   *                          and it is reported even if everything after it
+   *                          fails.
+   *   'settingsRefreshed'  - bootstrap, dashboard and the item list were all
+   *                          re-read, so the screen matches the server.
+   *   'settingsRefreshFailed' - the save worked and the re-read did not. The
+   *                          caller says so in those words; it must never be
+   *                          presented as a failed save, and the write is not
+   *                          retried.
+   *
+   * The AI briefing is not re-requested at any point: it is a model call, and
+   * a threshold change does not need a new one. The cached text is re-rendered
+   * with the new figures by whoever paints the dashboard.
+   */
+  State.prototype.saveSettings = function (fields) {
+    var self = this;
+    this.settingsBusy = true;
+    this.settingsResult = null;
+    this.emit('settingsBusy');
+
+    return this.api.saveSettings(fields).then(function (result) {
+      self.settingsBusy = false;
+      self.settingsResult = result;
+      self.emit('settingsSaved');
+      // The refresh is started, not awaited: `saveSettings` resolves when the
+      // save is done, and the outcome of the re-read is reported by the round's
+      // own event ('settingsRefreshed' or 'settingsRefreshFailed'). The extra
+      // `catch` is belt and braces - `refreshAfterSettings` already resolves
+      // rather than rejecting - so no path can leave an unhandled rejection
+      // behind while the page had said everything it needed to say.
+      self.refreshAfterSettings().catch(function () {
+        // Unreachable by design; see `refreshAfterSettings`.
+      });
+      return result;
+    }, function (error) {
+      self.settingsBusy = false;
+      self.settingsResult = null;
+      self.lastError = error;
+      if (error && isWriteBlocked(error)) {
+        // The server said its writes are blocked. Its own flag travels in the
+        // detail of this answer, so the page records it rather than asking a
+        // second question - and the write is not retried.
+        self.markWritesBlocked();
+        self.emit('settingsBlocked');
+      } else {
+        self.emit('settingsRejected');
+      }
+      throw error;
+    });
+  };
+
+  /**
+   * Records that the server has blocked writes, without a request.
+   *
+   * `writesBlocked` is Java's answer, and the only two places that change it
+   * are a bootstrap payload and this note from a 503. Nothing here decides
+   * when the block lifts: only a fresh bootstrap saying so does that.
+   */
+  State.prototype.markWritesBlocked = function () {
+    if (this.bootstrap) {
+      this.bootstrap.writesBlocked = true;
+    }
+  };
+
+  /**
+   * Saves one season's month range, then re-reads what it moves.
+   *
+   * The PUT is `PUT /api/seasons/{name}`; `fields` holds `startMonth` and
+   * `endMonth` exactly as the form built them. Nothing is validated here: a
+   * month outside 1..12 is Java's to refuse, and the caller shows its message.
+   *
+   * The three events mirror `saveSettings`, because the same three facts must
+   * stay apart: the range was saved, the views were re-read, or the save
+   * worked and a re-read did not. The re-read is the same round - bootstrap,
+   * dashboard and items - for the same reason: a season range decides which
+   * season applies, which decides every seasonal figure on both screens.
+   *
+   * The AI briefing is not re-requested. The cached text is re-rendered with
+   * the new figures, so the advisor is never asked a question nobody asked it.
+   */
+  State.prototype.saveSeasonRange = function (seasonName, fields) {
+    var self = this;
+    this.seasonBusy = true;
+    this.seasonResult = null;
+    this.seasonName = seasonName;
+    this.emit('seasonBusy');
+
+    return this.api.saveSeason(seasonName, fields).then(function (result) {
+      self.seasonBusy = false;
+      self.seasonResult = result;
+      self.emit('seasonSaved');
+      self.refreshAfterSeason().catch(function () {
+        // Unreachable by design; see `refreshAfterSettings`.
+      });
+      return result;
+    }, function (error) {
+      self.seasonBusy = false;
+      self.seasonResult = null;
+      self.lastError = error;
+      if (error && isWriteBlocked(error)) {
+        self.markWritesBlocked();
+        self.emit('seasonBlocked');
+      } else {
+        self.emit('seasonRejected');
+      }
+      throw error;
+    });
+  };
+
+  /**
+   * Re-reads everything a season range move changes, in one round.
+   *
+   * Same shape and same verdict rule as `refreshAfterSettings`: the round is a
+   * success only when bootstrap, the dashboard and the item list all answered,
+   * and the outcome is one event so a caller cannot read it two ways. The
+   * labels keep their names ('settings', 'dashboard', 'items') because they
+   * say which *payload* fell short, not which form was saved.
+   */
+  State.prototype.refreshAfterSeason = function () {
+    var self = this;
+
+    function settle(label, promise) {
+      return promise.then(function (value) {
+        return { label: label, ok: value !== null, stale: value === null, error: null };
+      }, function (error) {
+        if (error && error.stale) {
+          return { label: label, ok: false, stale: true, error: error };
+        }
+        return { label: label, ok: false, stale: false, error: error };
+      });
+    }
+
+    return Promise.all([
+      settle('settings', this.refreshBootstrapQuietly()),
+      settle('dashboard', this.loadDashboard()),
+      settle('items', this.loadItems())
+    ]).then(function (results) {
+      if (results.some(function (r) { return r.stale; })) {
+        return { refreshed: false, failed: [], superseded: true };
+      }
+
+      var failed = results.filter(function (r) { return !r.ok; })
+        .map(function (r) { return r.label; });
+
+      if (failed.length === 0) {
+        self.emit('seasonRefreshed');
+        return { refreshed: true, failed: [], superseded: false };
+      }
+
+      self.seasonRefreshFailure = { failed: failed, error: results.filter(function (r) {
+        return !r.ok;
+      })[0].error };
+      self.emit('seasonRefreshFailed');
+      return { refreshed: false, failed: failed, superseded: false };
+    });
+  };
+
+  /**
+   * Re-reads everything a settings change can move, in one round.
+   *
+   * The three requests are independent and run together. The round is only a
+   * success when **all three** answered: bootstrap alone is not enough, because
+   * the dashboard figures and the item rows would still be the ones the old
+   * settings produced, and saying "refreshed" then would be a claim the screen
+   * cannot back up. So the outcome is a single verdict:
+   *
+   *   'settingsRefreshed'     - all three answered. The screen matches the
+   *                             server. Emitted once, here, and nowhere else:
+   *                             the per-request events ('dashboard',
+   *                             'dashboardError', 'items', 'itemsError') still
+   *                             fire, but they describe one request each and
+   *                             are not the round's result.
+   *   'settingsRefreshFailed' - the save worked and at least one re-read did
+   *                             not. The save is still reported as successful;
+   *                             this event only says the display is behind,
+   *                             and names the parts that failed.
+   *
+   * Nothing here rethrows. A rejection would be a second report of a failure
+   * the events already carry, and would surface as an unhandled rejection in
+   * the caller that only awaited the save. The returned promise always
+   * resolves, with `{ refreshed, failed }` so a caller can tell which happened
+   * without listening to the events.
+   */
+  State.prototype.refreshAfterSettings = function () {
+    var self = this;
+
+    // Each request is turned into a settled record here, so the round can read
+    // all three outcomes instead of stopping at the first failure. A request
+    // that fails is *not* silent: its failure is what turns the verdict into
+    // 'settingsRefreshFailed' and is named in `failed`.
+    function settle(label, promise) {
+      return promise.then(function (value) {
+        // A quiet bootstrap resolves with null when the picker moved under it.
+        // That is not a failure of this round; it means a newer load owns the
+        // screen. It is flagged so the round can stand down entirely.
+        return { label: label, ok: value !== null, stale: value === null, error: null };
+      }, function (error) {
+        if (error && error.stale) {
+          return { label: label, ok: false, stale: true, error: error };
+        }
+        return { label: label, ok: false, stale: false, error: error };
+      });
+    }
+
+    return Promise.all([
+      settle('settings', this.refreshBootstrapQuietly()),
+      settle('dashboard', this.loadDashboard()),
+      settle('items', this.loadItems())
+    ]).then(function (results) {
+      if (results.some(function (r) { return r.stale; })) {
+        // The role changed while the round was in flight. That newer load has
+        // already repainted everything, so this round reports nothing: saying
+        // "refreshed" would describe the previous role, and saying "failed"
+        // would blame the new one for a request it never made.
+        return { refreshed: false, failed: [], superseded: true };
+      }
+
+      var failed = results.filter(function (r) { return !r.ok; })
+        .map(function (r) { return r.label; });
+
+      if (failed.length === 0) {
+        self.emit('settingsRefreshed');
+        return { refreshed: true, failed: [], superseded: false };
+      }
+
+      // The record the note is written from. The labels are the parts of the
+      // screen that are behind, in the order the round ran.
+      self.settingsRefreshFailure = { failed: failed, error: results.filter(function (r) {
+        return !r.ok;
+      })[0].error };
+      self.emit('settingsRefreshFailed');
+      return { refreshed: false, failed: failed, superseded: false };
     });
   };
 

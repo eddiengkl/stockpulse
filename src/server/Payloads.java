@@ -253,6 +253,11 @@ public final class Payloads {
         json.comma();
         json.put("packSize", item.getPackSize());
         json.comma();
+        // Required by both add and update, so an edit form cannot be filled in
+        // without it. Sent for every item: a long-life item still stores the
+        // number, it simply does not use it to warn about expiry.
+        json.put("shelfLifeDays", item.getShelfLifeDays());
+        json.comma();
 
         json.put("sellingPrice", item.getSellingPrice());
         json.comma();
@@ -275,6 +280,19 @@ public final class Payloads {
         json.put("velocityDivisor", analysis.velocityDivisor);
         json.comma();
         json.put("seasonalMultiplier", analysis.seasonalMultiplier);
+        json.comma();
+
+        // The season's stored name, or null when the item has none. The name travels
+        // rather than a flag or the multiplier: a season can legitimately use a
+        // multiplier of 1.00, so the multiplier cannot identify it, and an edit form
+        // has to send the exact name back for applySeason to find it again. Null
+        // follows the file's convention for an absent value (daysOfCover,
+        // daysUntilExpiry, activeSeasonName) so it cannot be mistaken for a name.
+        if (item.getSeason() == null) {
+            json.putNull("seasonName");
+        } else {
+            json.put("seasonName", item.getSeason().getName());
+        }
         json.comma();
 
         // An infinite cover cannot be sent as a number, so the reason travels with it.

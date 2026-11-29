@@ -126,9 +126,18 @@ button {
 /* A disabled control has to look disabled: until the page is connected every
    control is inert, and a button that looks live but does nothing is a lie. */
 button:disabled,
-input:disabled,
+input:disabled {
+  cursor: not-allowed;
+}
+
 select:disabled {
   cursor: not-allowed;
+  /* Chromium's default appearance for a disabled select paints its text at
+     0.7 opacity. Over the glass card that drops the contrast below 4.5:1 for
+     our secondary text colour, so the month labels become hard to read.
+     Forcing 1 opacity keeps the text legible while the disabled surface and
+     not-allowed cursor still say "not editable". */
+  opacity: 1;
 }
 
 /* Figures line up in a column only if the digits do. */
@@ -1136,6 +1145,216 @@ select:disabled {
   padding-top: 12px;
 }
 
+/* The answer to a save, in Java's own words. Tinted so a refusal is not read
+   as a confirmation. */
+.settings-note.is-ok {
+  color: var(--text-primary);
+}
+
+.settings-note.is-error {
+  color: var(--danger-text, #B91C1C);
+  border-top-color: rgba(225, 29, 72, 0.28);
+}
+
+/* The barred state, said once and plainly. Only shown when the server's own
+   writesBlocked flag is true. */
+.settings-blocked {
+  margin: 0 0 16px;
+  padding: 11px 15px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(225, 29, 72, 0.28);
+  background: var(--danger-bg);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+
+/* The season-name select needs the browser's own arrow kept visible. */
+select#fSetSeason {
+  appearance: auto;
+  padding-right: 8px;
+  cursor: pointer;
+}
+
+/* An option for a stored name that is not in Java's season list. It is still a
+   real value - the server's own name - so it is shown in full, only muted. */
+select#fSetSeason option.is-unset {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+/* The season-from-date choice: a checkbox with its label, sized like a field. */
+.settings-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.settings-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  flex: none;
+  accent-color: var(--brand);
+  cursor: pointer;
+}
+
+.settings-check input[type="checkbox"]:disabled,
+.settings-check input[type="checkbox"]:disabled + span {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* Save, discard and the reason the form is off, on one line. */
+.settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+}
+
+.settings-reason {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.settings-reason:empty {
+  display: none;
+}
+
+/* A settings value shown as text rather than offered as a control. It reads as
+   a fact from the server, not as something waiting to be edited, so it shares
+   the disabled input's surface but not its affordance. */
+.setting-value {
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--input-border);
+  background: var(--glass-bg-subtle);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+/* The word shown when Java reported that no value applies. Distinguishable
+   from a real name at a glance, and never used in place of one. */
+.setting-value.is-unset {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+/* The effective date sits under the demo-date input it describes. It is the
+   server's statement, not a second box, so it is quieter than the input above
+   it and visually attached to it rather than to the next field. */
+.setting-effective {
+  margin-top: 8px;
+  min-height: 0;
+  padding: 6px 12px;
+  border-style: dashed;
+  font-size: 12.5px;
+}
+
+.setting-effective::before {
+  content: 'In force now:';
+  margin-right: 6px;
+  color: var(--text-muted);
+}
+
+/* One season range editor per season. Stacked rather than in the grid: the
+   saved range is a full sentence in Java's words and reads badly in a narrow
+   cell, and the two month selectors belong beside it rather than under it. */
+.season-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.season-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--divider);
+  background: var(--glass-bg-subtle);
+}
+
+.season-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.season-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+/* The saved range, kept visually apart from the selectors that would change
+   it - the same distinction the demo date draws between its box and the
+   "In force now" line beneath it. */
+.season-saved {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.season-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.season-controls .season-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.season-controls .season-pick-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.season-controls select.input-clean {
+  width: 150px;
+}
+
+.season-controls .btn-quiet {
+  white-space: nowrap;
+}
+
+/* A short state chip beside the field label: "from date", "demo date". */
+.setting-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--divider);
+  color: var(--text-secondary);
+}
+
 .input-clean {
   height: 38px;
   padding: 0 12px;
@@ -1205,6 +1424,20 @@ select:disabled {
   font-size: 17px;
   font-weight: 800;
   letter-spacing: -0.02em;
+}
+
+/* Edit sits beside the close control, so both stay in the drawer's top corner. */
+.drawer-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+/* Shorter than the standard quiet button: it shares a row with a 32px icon. */
+.btn-edit-item {
+  height: 32px;
+  padding: 0 12px;
 }
 
 .drawer-subtitle {

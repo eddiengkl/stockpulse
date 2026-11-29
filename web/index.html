@@ -26,9 +26,16 @@
     GET /api/items/{id} and shows the batches, recent sales and the working
     behind each figure exactly as Java supplies them.
 
-    Still inert, and deliberately so: every stock action, the activity log,
-    the settings form and the Add Item button. The drawer is read-only: it
-    has no fields and no buttons that change stock.
+    Phase 4 steps 6 to 9: sales, undo-sale, delivery intake, waste recording
+    and Add Item are live. Each form posts to Java and shows Java's own
+    message; the page decides nothing about stock, batches or risk. Step 10
+    adds editing an item, step 11 fills the activity log, and step 12A prints
+    the Settings view from the bootstrap payload.
+
+    Phase 4 step 12C: the Settings view is a form. The three thresholds and the
+    season choice are sent to PUT /api/settings as the only changed fields, and
+    Java validates every one of them. The demo-date control and the season
+    month editor are not part of this step.
 
     No figure on this page is ever computed here. Every one arrives from Java
     as a finished value, and the page's job is to put it where it belongs.
@@ -455,15 +462,22 @@
         </div>
 
         <div class="dash-card glass">
+          <!-- Filled by activity.js from GET /api/activity. The placeholder
+               is only what the shell shows before the first request. -->
           <div class="card-list" id="activityList">
-            <p class="empty-note">Recorded actions will appear here once the page is connected.</p>
+            <p class="empty-note">Open this view to load the recorded actions.</p>
           </div>
         </div>
 
       </section>
 
       <!-- ===================================================================
-           VIEW 4 — SETTINGS (Manager only)
+           VIEW 4 — SETTINGS
+           A form for the three thresholds and the season choice. Every value
+           is printed from the /api/bootstrap payload by js/settings.js, and
+           only the fields that differ are sent to PUT /api/settings when Save
+           is pressed. There is no demo-date control and no season month
+           editor in this step; the demo date is stated, not changed.
            =================================================================== -->
       <section class="view-section" id="view-settings">
 
@@ -471,48 +485,99 @@
           <div class="card-header">
             <div>
               <div class="card-title">Settings</div>
-              <div class="card-subtitle">Manager only. Changing these changes how every figure is computed.</div>
+              <div class="card-subtitle">These values decide how every figure on the dashboard and in the inventory is computed.</div>
             </div>
           </div>
+
+          <!-- Shown only while the server reports that saving is blocked. -->
+          <p class="settings-blocked" id="settingsBlocked" hidden>
+            Saving is blocked. The last save failed and the server has stopped accepting changes, so this form cannot be sent. Nothing here will be retried.
+          </p>
 
           <div class="settings-grid">
 
             <div class="field">
-              <label class="field-label" for="setWindow">Sales window (days)</label>
-              <input class="input-clean" type="number" id="setWindow" disabled value="" placeholder="14" />
+              <label class="field-label" for="fSetWindow">Sales window (days)</label>
+              <input type="number" class="input-clean" id="fSetWindow" name="salesWindowDays"
+                     inputmode="numeric" disabled />
               <p class="field-hint">Days of sales averaged to estimate how fast an item sells.</p>
             </div>
 
             <div class="field">
-              <label class="field-label" for="setMargin">Safety margin (days)</label>
-              <input class="input-clean" type="number" id="setMargin" disabled value="" placeholder="2" />
+              <label class="field-label" for="fSetMargin">Safety margin (days)</label>
+              <input type="number" class="input-clean" id="fSetMargin" name="safetyMarginDays"
+                     inputmode="numeric" disabled />
               <p class="field-hint">Extra days of cover kept in hand on top of the supplier lead time.</p>
             </div>
 
             <div class="field">
-              <label class="field-label" for="setHorizon">Reorder horizon (days)</label>
-              <input class="input-clean" type="number" id="setHorizon" disabled value="" placeholder="7" />
+              <label class="field-label" for="fSetHorizon">Reorder horizon (days)</label>
+              <input type="number" class="input-clean" id="fSetHorizon" name="reorderHorizonDays"
+                     inputmode="numeric" disabled />
               <p class="field-hint">How far ahead a reorder is meant to last.</p>
             </div>
 
             <div class="field">
-              <label class="field-label" for="setSeason">Active season</label>
-              <select class="input-clean" id="setSeason" disabled>
-                <option>Loaded from the server</option>
-              </select>
-              <p class="field-hint">Which season's multipliers apply to the figures right now.</p>
+              <label class="field-label" for="fSetSeason">Stored active season</label>
+              <select class="input-clean" id="fSetSeason" name="activeSeasonName" disabled></select>
+              <p class="field-hint" id="fSetSeasonHint">The season the server should use.</p>
             </div>
 
             <div class="field">
-              <label class="field-label" for="setDemoDate">Demo date</label>
-              <input class="input-clean" type="text" id="setDemoDate" disabled value="" placeholder="dd/MM/yyyy" />
-              <p class="field-hint">Session only. It is never saved, so tomorrow's real figures are not affected.</p>
+              <div class="field-label">Season source</div>
+              <div class="setting-value" id="setSeasonMode">—</div>
+              <div class="field-hint" id="setSeasonModeHint"></div>
+            </div>
+
+            <div class="field">
+              <div class="field-label">Season applying now</div>
+              <div class="setting-value" id="setSeasonResolved">—</div>
+              <p class="field-hint">The season the server resolved for today's figures. It can differ from the stored name.</p>
+            </div>
+
+            <div class="field is-wide">
+              <!-- An explicit choice, not a value in the season list: with the
+                   box ticked the months decide the season and the stored name
+                   is kept but unused. -->
+              <label class="settings-check" for="fSetSeasonFromDate">
+                <input type="checkbox" id="fSetSeasonFromDate" name="seasonFromDate" disabled />
+                <span>Choose the season from the effective date, not from the stored name</span>
+              </label>
+              <p class="field-hint">With this ticked, the server picks the season by the month of the effective date. The stored name is kept and is sent again if you untick it.</p>
+            </div>
+
+            <div class="field is-wide">
+              <!-- The editable date and the server's effective date are two
+                   different facts and are kept apart: the input is what will be
+                   sent, the line below is what Java says is in force now. -->
+              <label class="field-label" for="fSetDemoDate">Demo date (dd/MM/yyyy)</label>
+              <input type="text" class="input-clean" id="fSetDemoDate" name="demoDate"
+                     inputmode="numeric" placeholder="dd/mm/yyyy" autocomplete="off"
+                     disabled />
+              <div class="setting-value setting-effective" id="setDemoDate">—</div>
+              <p class="field-hint" id="fSetDemoDateHint">Clear the box to go back to the real date. The date applies to this session only: it is never written to the data files and returns to the real date when the server restarts.</p>
+            </div>
+
+            <div class="field is-wide">
+              <div class="field-label">Season month ranges</div>
+              <!-- One row per season, built from Java's list. The name is the
+                   route's key and is only ever displayed; creating, deleting
+                   and renaming seasons are not offered because the server has
+                   no route for them. -->
+              <div class="season-rows" id="setSeasonRows">—</div>
+              <p class="field-hint" id="setSeasonRangesHint">Each season's saved range, as the server computed it, with the months it may be changed to. A season ending before it starts wraps past December; the same start and end month means that one month only.</p>
             </div>
 
           </div>
 
-          <p class="settings-note">
-            Season month ranges are edited per season. Saving changes is wired up in a later step.
+          <div class="settings-actions">
+            <button type="button" class="btn-brand-solid" id="settingsSave" disabled>Save changes</button>
+            <button type="button" class="btn-quiet" id="settingsReset" disabled>Discard changes</button>
+            <span class="settings-reason" id="settingsReason"></span>
+          </div>
+
+          <p class="settings-note" id="settingsNote" role="status" aria-live="polite">
+            Loading the values the server is using…
           </p>
         </div>
 
@@ -534,12 +599,15 @@
         <h2 class="drawer-title" id="drawerTitle">Item detail</h2>
         <p class="drawer-subtitle" id="drawerSubtitle">Batches, recent sales and the working behind each figure.</p>
       </div>
-      <button type="button" class="icon-btn" id="drawerClose" aria-label="Close item detail">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-          <line x1="18" y1="6" x2="6" y2="18"/>
-          <line x1="6" y1="6" x2="18" y2="18"/>
-        </svg>
-      </button>
+      <div class="drawer-head-actions">
+        <button type="button" class="btn-quiet btn-edit-item" id="editItemBtn" hidden>Edit</button>
+        <button type="button" class="icon-btn" id="drawerClose" aria-label="Close item detail">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
     </div>
 
     <div class="drawer-body">
@@ -623,6 +691,12 @@
 
   <!-- =======================================================================
        ADD / EDIT ITEM MODAL (Manager only)
+
+       One modal serves both flows. Add Item is wired from step 9; Edit Item
+       from step 10 reuses the same fields, prefilled from the item detail
+       payload, and locks the id and type because Java fixes both once an item
+       exists. The inputs carry no disabled attribute: a Manager can type in
+       them, and Java still validates every value it receives.
        ======================================================================= -->
   <div class="modal-scrim" id="itemModalScrim" hidden></div>
 
@@ -644,7 +718,7 @@
         <div class="field">
           <label class="field-label" for="fItemId">Item id</label>
           <input class="input-clean" type="text" id="fItemId" placeholder="e.g. I007" />
-          <p class="field-hint">Required by the server. It is the key this item is stored under and cannot be changed later.</p>
+          <p class="field-hint" id="fItemIdHint">Required by the server. It is the key this item is stored under and cannot be changed later.</p>
         </div>
 
         <div class="field">
@@ -653,7 +727,7 @@
             <option value="PERISHABLE">Perishable — tracked by batch and expiry</option>
             <option value="LONG_LIFE">Long life — no expiry to track</option>
           </select>
-          <p class="field-hint">Fixed once the item is added, because its records were made against this type.</p>
+          <p class="field-hint" id="fItemTypeHint">Fixed once the item is added, because its records were made against this type.</p>
         </div>
 
         <div class="field">
@@ -732,9 +806,13 @@
 
     Step 2 loads /api/bootstrap, drives the demo role picker and shows the
     effective date. Step 3 adds /api/dashboard and /api/advisor/briefing, which
-    fill the six KPI cards, the two warning queues and the advisor card. The
-    inventory table, the activity log, the settings form and every action
-    button stay inert until their own steps.
+    fill the six KPI cards, the two warning queues and the advisor card. Step 4
+    fills the inventory table from GET /api/items, step 5 adds the detail
+    drawer, steps 6 to 8 wire the drawer's sale, delivery and waste forms,
+    step 9 wires the Add Item modal, step 10 adds editing it, step 11
+    fills the activity log when that view is opened, and step 12A prints the
+    Settings view read-only from the bootstrap payload. Settings saving is not
+    wired up yet; no script sends a settings request.
   -->
   <script src="js/api.js"></script>
   <script src="js/format.js"></script>
@@ -743,6 +821,8 @@
   <script src="js/inventory.js"></script>
   <script src="js/drawer.js"></script>
   <script src="js/actions.js"></script>
+  <script src="js/activity.js"></script>
+  <script src="js/settings.js"></script>
   <script src="js/app.js"></script>
 
 </body>

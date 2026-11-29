@@ -609,6 +609,12 @@ public final class Routes {
      * settings.txt: a forgotten demo date would otherwise make tomorrow's real session
      * report figures for yesterday's invented one.</p>
      *
+     * <p>Being session-only, the demo date is also the one setting {@link Snapshot} cannot
+     * put back, because the snapshot only holds what the files hold. A save that fails
+     * therefore restores the saved thresholds from the snapshot and then puts back the
+     * demo date captured before the request, so the effective date after a failure is the
+     * same one the session had before it.</p>
+     *
      * <p>Only the fields present in the request are changed, so the page can send one
      * changed number without repeating the rest.</p>
      */
@@ -664,40 +670,55 @@ public final class Routes {
             throw new InvalidInputException("settings", e.getMessage(), e);
         }
 
-        // The demo date is session-only, so it is applied outside the rollback: undoing a
-        // failed save must put the saved thresholds back, not silently change which date
-        // the figures are being shown for.
+        // The demo date is session-only: it is never written to settings.txt, and Snapshot
+        // therefore holds no copy of it. A failed save would otherwise leave the new date
+        // in memory while the saved thresholds rolled back, so the screen would show
+        // figures for a date no file records - and the server would be reporting a date it
+        // could not have saved. The exact prior value is captured here, before the change,
+        // and put back after the saved settings have been restored. `null` is the unset
+        // state, so "there was no demo date" needs no separate flag.
+        final LocalDate demoDateBefore = settings.getDemoDate();
         final boolean applyDemo = demoChanged;
         final LocalDate chosenDate = demoDate;
-        return change(() -> {
-            settings.copySavedValuesFrom(candidate);
-            if (applyDemo) {
-                settings.setDemoDate(chosenDate);
-            }
+        try {
+            return change(() -> {
+                settings.copySavedValuesFrom(candidate);
+                if (applyDemo) {
+                    settings.setDemoDate(chosenDate);
+                }
 
-            Json json = new Json();
-            json.beginObject();
-            json.put("message", applyDemo && chosenDate != null
-                    ? "Settings saved. Figures now use the demo date "
-                            + model.DateText.format(chosenDate) + "."
-                    : "Settings saved.");
-            json.comma();
-            json.name("settings").beginObject();
-            json.put("salesWindowDays", settings.getSalesWindowDays());
-            json.comma();
-            json.put("safetyMarginDays", settings.getSafetyMarginDays());
-            json.comma();
-            json.put("reorderHorizonDays", settings.getReorderHorizonDays());
-            json.comma();
-            json.put("activeSeasonName", settings.getActiveSeasonName());
-            json.comma();
-            json.put("seasonFromDate", settings.isSeasonFromDate());
-            json.comma();
-            json.put("demoDate", settings.getDemoDate() == null
-                    ? null : model.DateText.format(settings.getDemoDate()));
-            json.endObject();
-            return json.endObject().toString();
-        });
+                Json json = new Json();
+                json.beginObject();
+                json.put("message", applyDemo && chosenDate != null
+                        ? "Settings saved. Figures now use the demo date "
+                                + model.DateText.format(chosenDate) + "."
+                        : "Settings saved.");
+                json.comma();
+                json.name("settings").beginObject();
+                json.put("salesWindowDays", settings.getSalesWindowDays());
+                json.comma();
+                json.put("safetyMarginDays", settings.getSafetyMarginDays());
+                json.comma();
+                json.put("reorderHorizonDays", settings.getReorderHorizonDays());
+                json.comma();
+                json.put("activeSeasonName", settings.getActiveSeasonName());
+                json.comma();
+                json.put("seasonFromDate", settings.isSeasonFromDate());
+                json.comma();
+                json.put("demoDate", settings.getDemoDate() == null
+                        ? null : model.DateText.format(settings.getDemoDate()));
+                json.endObject();
+                return json.endObject().toString();
+            });
+        } catch (DataFileException e) {
+            // `change` has already put the saved settings back. The demo date is the one
+            // thing the snapshot could not hold, so it is restored here, after that
+            // rollback and before the failure is passed on. `setDemoDate` cannot fail for
+            // these values: null and a date that `getDemoDate` just returned are both
+            // legal, so this cannot replace the save's own error with a new one.
+            settings.setDemoDate(demoDateBefore);
+            throw e;
+        }
     }
 
     /** Changes a season's months. The name is the key and is not itself editable. */
