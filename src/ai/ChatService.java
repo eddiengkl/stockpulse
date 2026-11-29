@@ -542,7 +542,15 @@ public final class ChatService {
                 .append(AdvisorService.quote(context + "\nQuestion: " + question.text))
                 .append("}]}");
 
-        json.append("],\"generationConfig\":{\"temperature\":0.5,\"maxOutputTokens\":700}}");
+        // Thinking is turned off for the same reason the briefing turns it off: a model
+        // that reasons before answering spends the output budget on hidden thought, and
+        // against a saturated model the request can hang until the client times out
+        // rather than returning an error the dashboard can show. A chat answer here is a
+        // short advisory reply drawn from the supplied context, so the visible text is all
+        // this feature needs, and disabling thinking makes the request well defined for
+        // every model the setting can name.
+        json.append("],\"generationConfig\":{\"temperature\":0.5,\"maxOutputTokens\":700,")
+                .append("\"thinkingConfig\":{\"thinkingBudget\":0}}}");
         return json.toString();
     }
 

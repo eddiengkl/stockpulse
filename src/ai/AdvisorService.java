@@ -132,7 +132,15 @@ public final class AdvisorService {
                 .append(quote(SYSTEM_INSTRUCTION))
                 .append("}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":")
                 .append(quote(factSheet()))
-                .append("}]}],\"generationConfig\":{\"temperature\":0.4,\"maxOutputTokens\":600}}");
+                .append("}]}],\"generationConfig\":{\"temperature\":0.4,\"maxOutputTokens\":600,")
+                // Thinking is turned off on purpose. A model that reasons before answering
+                // spends the output budget on hidden thought, and against a model whose
+                // demand is saturated the request can then sit until the client times out
+                // instead of returning a clear error. A briefing is a short factual
+                // paragraph, so the visible answer is all this feature wants; disabling
+                // thinking makes the request well defined for every model the setting can
+                // name, rather than depending on which one is configured.
+                .append("\"thinkingConfig\":{\"thinkingBudget\":0}}}");
         return json.toString();
     }
 
